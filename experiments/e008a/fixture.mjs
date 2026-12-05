@@ -1,4 +1,4 @@
-import {fixture as shared} from '../e007j/shared-fixture.mjs';
+import {sharedFixture as shared} from '../e007j/shared-fixture.mjs';
 // Exact affine transition on bounded state; old state 0..999, delta 0..1, result 0..1000.
 const iface={params:2,result:'i32'};
 export const increment={id:'increment',interface:iface,contract:{inputs:[[0,999],[0,1]],affine:['0','1','1'],output:[0,1000]},implementation:{ops:[{op:'add',args:[0,1]}],result:2},dependencies:[],tests:[{args:[0,0],expected:0},{args:[5,1],expected:6},{args:[999,1],expected:1000}]};
