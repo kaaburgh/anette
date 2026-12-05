@@ -1,6 +1,6 @@
 # E002 — Physical granularity and backend cost
 
-Status: V8 and initial Go measurements executed locally. Wasmtime and Rust CI measurements pending. This PR is independent of E001 ([PR #1](https://github.com/kaaburgh/anette/pull/1)); E001 CI passed. No final backend selection yet.
+Status: initial comparative CI completed successfully; see [CI results](ci-results.md). Additional local [dispatch/body-size/interpreter experiment](dispatch-results.md) completed. This PR is independent of E001 ([PR #1](https://github.com/kaaburgh/anette/pull/1)); E001 CI passed. No final backend selection yet.
 
 ## Question and method
 
@@ -20,7 +20,7 @@ Native controls: one Go package or Rust crate with grouped source files, dynamic
     experiments/e002/wasmtime/target/release/e002-wasmtime winch fixtures 1000 10
     experiments/e002/wasmtime/target/release/e002-wasmtime cranelift fixtures 1000 10
 
-CI stores raw JSONL, environment and resolved Cargo.lock. Wasmtime 36.0.23 LTS pinned; Winch vs Cranelift Speed, parallel-compilation and disk cache features not enabled. The harness must be validated by CI before treating its output as evidence. Rust version and transitive lock captured by CI, not yet committed. See https://docs.rs/crate/wasmtime/36.0.0/features and https://github.com/bytecodealliance/wasmtime/releases for relevant backend/configuration context.
+CI stores raw JSONL, environment and resolved Cargo.lock. Wasmtime 36.0.23 LTS pinned; Winch vs Cranelift Speed, parallel-compilation and disk cache features not enabled. The harness was validated by CI; see ci-results.md. Rust version and transitive lock captured by CI, not yet committed. See https://docs.rs/crate/wasmtime/36.0.0/features and https://github.com/bytecodealliance/wasmtime/releases for relevant backend/configuration context.
 
 ## Local results, 2026-12-05
 
@@ -48,9 +48,9 @@ First Go build includes toolchain/standard library cache effects. Five samples a
 
 Logical function identity and verification granularity should be independent of physical load/compile grouping. 1000 tiny functions grouped by 100 reduced initial load about 32x and loaded RSS delta substantially versus per-function modules, with ~2.8x higher ready p95 (still sub-ms in this microbenchmark). Grouping of ten is an interesting intermediate candidate, not an optimal constant. Dispatch introduces roughly 15–17 ns additional overhead in this V8 test; host-mediated boundary could dominate tiny functions. Benchmark direct Wasm-to-Wasm table/reference dispatch and internal loops before selecting ABI. Explicitly separate semantic identity/contract graph from physical codegen/layout and profile clustering decisions.
 
-## Remaining gate
+## Remaining follow-ups (initial gate passed; E003 can proceed)
 
-- Run and inspect CI for Winch/Cranelift and Rust control; cross-check comparable host and raw evidence.
-- Add an in-process interpreter control, representative larger function bodies and graph topology, repeated batches/fresh processes, direct guest-side dispatch, reclamation and a tuned multi-package/crate baseline.
+- Done: CI for Winch/Cranelift and Rust controls, same-host comparisons within jobs; raw artifacts available.
+- Done locally: simple interpreter, arithmetic body-size sweep and V8 guest-side table dispatch. Still needed: representative graph/data workloads, repeated fresh-process batches, Wasmtime guest-side table, reclamation and tuned multi-package/crate baseline.
 - Treat codegen/ABI as provisional until comparisons complete. E003 corpus/harness can be prepared independently, but language design and claimed token savings require actual held-out model trials.
 - Do not extrapolate tiny arithmetic results to real applications or verified correctness. Local runtime lacks full E001 snapshot guarantees, security, arbitrary code validation and concurrency; benchmark only.

@@ -65,3 +65,20 @@ jobs:
         with:
           name: e002-engines
           path: results/
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e002/dispatch.mjs > results/dispatch.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e002-dispatch
+          path: results/
