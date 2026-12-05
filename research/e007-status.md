@@ -22,3 +22,20 @@ PR topology: #1–#4 independently target main; #5 stacks on #4, #6 on #5, #7 on
 New explicitly versioned opt-in database policy requires a trusted executable gate. The gate receives only proof/test-ready immutable records, emits/checks/compiles/instantiates actual release Wasm, runs acceptance examples, stores bytes by digest before publication. SQLite revision transaction binds manifest, snapshot and executable digest. Recovery checks exact persisted bytes against verified IR and runs gate again. Rollback reuses validated executable identity; corrupted/missing artifacts and preparation failures cannot publish. Ungated v1 remains a reference, cannot open gated v2 or vice versa. No schema migration, untrusted gate code or global cross-process runtime activation guarantee. CI pending. E003 genuine model trials remain blocked by absence of inference endpoint. Next: representative workloads and structurally shared persistence.
 
 Added gated SIGKILL tests inside/after commit, fault injection substituting an existing valid-but-wrong Wasm digest, and same-run ungated/gated preparation benchmark (100/1000 components). CI pending.
+
+### E007e result
+
+[CI 47502550132](https://github.com/kaaburgh/anette/actions/runs/47502550132), tested commit 21dccf885269e685c19a8beb633685d4e11431cd, job 145619586875: 58/58 cumulative tests passed, including 9 new gate tests. A correct hash is insufficient when the artifact belongs to a different snapshot: exact translation checker rejected substitution even though both artifacts were valid Wasm. Injected preparation/SQL failure and actual SIGKILL inside/after commit preserved coherent history, head and executable digest. Ungated/gated schemas cannot be opened interchangeably. Raw benchmark artifact uploaded.
+
+Same runner AMD EPYC 9V74, Node 22.16.0, 3 warmups/15 measured edits per configuration. p50 milliseconds (each gated edit includes pin-time revalidation and stage-time generation/validation/compile/instantiate/acceptance tests):
+
+| components | gated | pin | stage | SQL commit | full | gate callback total |
+|---:|:---:|---:|---:|---:|---:|---:|
+|100|no|0.106|12.304|0.650|14.072|0|
+|100|yes|1.076|16.241|0.556|17.843|2.831|
+|1000|no|0.479|33.762|0.941|35.875|0|
+|1000|yes|8.183|46.375|1.012|55.850|20.974|
+
+Gated full p50 increases ~27% at 100 and ~56% at 1000. Callback includes actual engine work and acceptance checks; no LLM, deployment, or general workload cost. Fifteen samples make p95/p99 maxima; ungated 100-component run had a ~180 ms SQL-commit outlier, so tail comparisons are not reliable. Gate retains full release compilation and full pin revalidation as conservative baseline; not asymptotically incremental. Warm validated artifact cache and per-component executable receipts with policy/version/digest keys are future optimizations, not implemented. Gate callback is trusted local code; SQLite policy marker prevents accidental v1/v2 bypass, not malicious replacement of trusted gate. No global process-wide atomic runtime activation, state migration, untrusted native execution or formal proof of emitter.
+
+**Next priority:** broaden the executable/verification experiment beyond affine arithmetic: bounded control flow and memory on representative tasks, with independent semantics, translation validation and differential tests. Compare guest-only execution with optimized native baseline; keep exact affine pilot as reference. Durable structural sharing and incremental executable validation remain follow-ups. Actual model trials still need independent inference. Do not select final syntax or backend yet.
