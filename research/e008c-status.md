@@ -1,0 +1,5 @@
+# E008c progress
+
+Added explicit bounded effect payload contracts, atomic outbox intents, stable namespaced delivery keys, lease fencing and trusted delivery capabilities, exact ledger audit. At-least-once delivery with sink-side idempotency demonstration; no general exactly-once external effects. CI pending. Next: independent model trials if feasible and bounded runtime pin/proposal lifetimes.
+## Evidence
+[CI 47510912890](https://github.com/kaaburgh/anette/actions/runs/47510912890), tested commit 528a1f1e44bb1c4030656755f45e6768eb22b029: 173/173 cumulative tests passed, including 12 outbox groups and actual worker SIGKILL after separate idempotent sink commit. AMD EPYC 9V74, 100 measured alternating invocations after ten warmups; no-outbox/outbox p50 0.413/0.464 ms, local claim/ack 0.388/0.305 ms. 110 state receipts and 165 delivered outbox items checked in same ledger audit. No external network or service timing. At-least-once with retry, sink dedup necessary, fencing local only. No actual external service calls. Next: feasibility of independent small-model trial on disposable CPU runner (no secrets), then bounded runtime lifetimes.

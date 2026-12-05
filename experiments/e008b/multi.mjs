@@ -91,9 +91,9 @@ function calculate(policy,op,request,values,execute){
 }
 function receipt(request,generation,changes,replayed){return {requestId:request.requestId,operation:request.operation,generation,changes:changes.map(c=>({...c})),replayed};}
 export class MultiSession{
- #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;
- constructor(db,policy,grants,{head,checkPin,execute,beforeCommit}){
-  this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;
+ #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;#afterWrite;
+ constructor(db,policy,grants,{head,checkPin,execute,beforeCommit,afterWrite}){
+  this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;this.#afterWrite=afterWrite;
   shape(grants,['read','invoke']);if(!Array.isArray(grants.read)||!Array.isArray(grants.invoke)||grants.read.length>MAX||grants.invoke.length>MAX)throw Error('invalid grants');
   const reads=new Set(grants.read),invokes=new Set(grants.invoke);
   if(reads.size!==grants.read.length||invokes.size!==grants.invoke.length||[...reads].some(id=>!policy.cells.some(c=>c.id===id))||[...invokes].some(id=>!policy.operations.some(o=>o.id===id)))throw Error('unknown or duplicate capability');
@@ -119,11 +119,12 @@ export class MultiSession{
    const put=this.#db.prepare('UPDATE state_cells SET value=?,version=? WHERE id=? AND version=?');
    for(const c of changes)if(put.run(c.value,c.version,c.cell,c.version-1).changes!==1)fail('state_conflict','compare-and-swap failed');
    this.#db.prepare('INSERT INTO multi_receipts(request_id,generation,request,result) VALUES(?,?,?,?)').run(request.requestId,identity.generation,encoded,canonical(changes));
+   this.#afterWrite?.({request,identity,op,values,changes,execute:(id,args)=>this.#execute(pin,id,args)});
    this.#beforeCommit?.();this.#db.exec('COMMIT');return receipt(request,identity.generation,changes,false);
   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
 }
-export function auditMulti(db,policy,read){
+export function auditMulti(db,policy,read,{auditEffects}={}){
  db.exec('BEGIN');try{
   const actual=readMulti(db,policy),ops=new Map(policy.operations.map(o=>[o.id,o]));
   let values=new Map(policy.cells.map(c=>[c.id,{id:c.id,value:c.initial,version:0}])),count=0;
@@ -139,6 +140,6 @@ export function auditMulti(db,policy,read){
    values=next;count++;
   }
   for(const [id,r] of actual){const expected=values.get(id);if(!expected||expected.value!==r.value||expected.version!==r.version)throw Error('state head/receipt chain mismatch');}
-  db.exec('COMMIT');return {cells:[...actual.values()],receipts:count};
+  const effects=auditEffects?.();db.exec('COMMIT');return {cells:[...actual.values()],receipts:count,...(effects?{effects}:{})};
  }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
 }
