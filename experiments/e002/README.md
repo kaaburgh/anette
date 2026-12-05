@@ -57,4 +57,19 @@ Logical function identity and verification granularity should be independent of 
 
 ## Review rerun (H1 / E002; PR #17)
 
-Primary cross-engine comparison now uses explicitly eager V8 compilation; default lazy mode is a separate control. Both flags propagate to the fresh child processes in bench and dispatch. `readyMs` excludes checks in both cases; report first checks separately and `includingChecksMs` for complete measured edit/check phase. The original Wasmtime lock is recovered from CI 47462192691, verified against SHA-256 `fa179c2ea18adc14be686a4bc8c5fd4b52b9185747f5d4dd2f8ca5af819e7c95`, then built with `--locked`; commit the recovered lock before merging. Existing results documents are historical lazy-mode runs and do not support eager-mode magnitudes. Rerun pending. This is only a prerequisite correction; E000 will determine whether preparation is materially important.
+Primary cross-engine comparison now uses explicitly eager V8 compilation; default lazy mode is a separate control. Both flags propagate to the fresh child processes in bench and dispatch. `readyMs` excludes checks in both cases; report first checks separately and `includingChecksMs` for complete measured edit/check phase. The original Wasmtime lock is recovered from CI 47462192691, verified against SHA-256 `fa179c2ea18adc14be686a4bc8c5fd4b52b9185747f5d4dd2f8ca5af819e7c95`, then built with `--locked`; The exact recovered lock is now committed (Git blob e0cb1db06117300c6de6611470b7d6733ce3935b); subsequent builds use `cargo build --locked`. Existing results documents are historical lazy-mode runs and do not support eager-mode magnitudes. Rerun completed: see results below. This is only a prerequisite correction; E000 will determine whether preparation is materially important.
+
+### Corrected review evidence
+
+[CI 47532728701](https://github.com/kaaburgh/anette/actions/runs/47532728701), source 349bee639e87de5594b492b962052c4f6095e64f. All three jobs succeeded. Raw samples and environment records are committed under `results/review-{native,engines,dispatch}/` as gzip-compressed JSONL/text, directly reconstructed from the CI evidence chunks. Decompress with `gzip -dc`. Engines job (same runner), ready p50 ms:
+
+| n / group | V8 lazy | V8 eager | Winch | Cranelift |
+|---|---:|---:|---:|---:|
+| 10 / 1 | .035 | .077 | .219 | .233 |
+| 100 / 1 | .051 | .050 | .222 | .232 |
+| 100 / 10 | .090 | .149 | .652 | .782 |
+| 1000 / 1 | .040 | .054 | .227 | .240 |
+| 1000 / 10 | .102 | .167 | .645 | .785 |
+| 1000 / 100 | .209 | .434 | 4.834 | 6.023 |
+
+Eager V8 is still faster on these synthetic fixtures, but the prior lazy comparison overstated its advantage (at 1000/100, eager ready is 2.08× lazy). Native job (separate runner) at 1000/10: V8 eager .127 ms, lazy .108 ms, Rust 150.724 ms, Go 257.242 ms; at 1000/100: eager .578 ms, lazy .249 ms, Rust 135.605 ms, Go 252.009 ms. The two jobs must not be mixed for ratios. Native times write/build source; Wasm times use prebuilt bytes. This is a mechanism benchmark, not agent edit-loop evidence. No backend selection or more runtime work before E000/E003b. Earlier docs remain as explicitly historical lazy results.

@@ -1,11 +1,10 @@
 name: E002
 on:
   pull_request:
-    paths: ['experiments/e002/**', '.github/workflows/e002.yml']
+    paths: ['experiments/e002/**', '!experiments/e002/results/**', '.github/workflows/e002.yml']
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 jobs:
   native:
     runs-on: ubuntu-latest
@@ -30,18 +29,6 @@ jobs:
           python3 experiments/e002/native.py go > results/go.jsonl
           python3 experiments/e002/native.py rust > results/rust.jsonl
           python3 experiments/e002/summarize.py results/*.jsonl
-      - name: Emit reproducible raw evidence for owner-side archival
-        if: success()
-        run: |
-          set -euo pipefail
-          for file in results/*; do
-            test -f "$file" || continue
-            if [[ "$file" == *Cargo.lock ]]; then
-              base64 -w 3000 "$file" | sed "s|^|LOCK_B64:|"
-            else
-              gzip -n -c "$file" | base64 -w 3000 | sed "s|^|RESULT_B64:$(basename "$file"):|"
-            fi
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -59,19 +46,9 @@ jobs:
         run: |
           mkdir -p results
           (lscpu; uname -a; node -v; rustc -Vv; cargo -V) | tee results/environment.txt
-      - name: Recover exact original Wasmtime dependency lock
-        uses: actions/download-artifact@v4
-        with:
-          name: e002-engines
-          run-id: 47462192691
-          github-token: ${{ github.token }}
-          path: original-lock
-      - name: Verify recovered lock and build locked
-        run: |
-          echo 'fa179c2ea18adc14be686a4bc8c5fd4b52b9185747f5d4dd2f8ca5af819e7c95  original-lock/wasmtime-Cargo.lock' | sha256sum --check
-          cp original-lock/wasmtime-Cargo.lock experiments/e002/wasmtime/Cargo.lock
-          cd experiments/e002/wasmtime
-          cargo build --locked --release --jobs 2
+      - name: Build Wasmtime harness from committed lock
+        working-directory: experiments/e002/wasmtime
+        run: cargo build --locked --release --jobs 2
       - name: Compare Wasm engines on identical fixtures
         run: |
           cp experiments/e002/wasmtime/Cargo.lock results/wasmtime-Cargo.lock
@@ -85,18 +62,6 @@ jobs:
             done
           done
           python3 experiments/e002/summarize.py results/*.jsonl
-      - name: Emit reproducible raw evidence for owner-side archival
-        if: success()
-        run: |
-          set -euo pipefail
-          for file in results/*; do
-            test -f "$file" || continue
-            if [[ "$file" == *Cargo.lock ]]; then
-              base64 -w 3000 "$file" | sed "s|^|LOCK_B64:|"
-            else
-              gzip -n -c "$file" | base64 -w 3000 | sed "s|^|RESULT_B64:$(basename "$file"):|"
-            fi
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -115,18 +80,6 @@ jobs:
           (lscpu; uname -a; node -v) > results/environment.txt
           node --no-wasm-lazy-compilation experiments/e002/dispatch.mjs > results/dispatch-eager.jsonl
           node --wasm-lazy-compilation experiments/e002/dispatch.mjs > results/dispatch-lazy.jsonl
-      - name: Emit reproducible raw evidence for owner-side archival
-        if: success()
-        run: |
-          set -euo pipefail
-          for file in results/*; do
-            test -f "$file" || continue
-            if [[ "$file" == *Cargo.lock ]]; then
-              base64 -w 3000 "$file" | sed "s|^|LOCK_B64:|"
-            else
-              gzip -n -c "$file" | base64 -w 3000 | sed "s|^|RESULT_B64:$(basename "$file"):|"
-            fi
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
