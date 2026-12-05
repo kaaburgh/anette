@@ -1,0 +1,28 @@
+name: H4a
+on:
+  push:
+    branches: ['experiment/e004h4-agent-api']
+  pull_request:
+    paths: ['experiments/e004h4/**', '.github/workflows/e004h4.yml']
+permissions:
+  contents: read
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs experiments/e007/*.test.mjs experiments/e006d/*.test.mjs experiments/e004h4/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e004h4/bench.mjs > results/context.jsonl
+          python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for l in open("results/context.jsonl") if l.strip()]'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h4a-evidence
+          path: results/
