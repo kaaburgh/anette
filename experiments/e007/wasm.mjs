@@ -74,7 +74,7 @@ export class VerifiedWasmRuntime{
   if(!(project instanceof ProofProject)&&!(project instanceof DurableProject))throw Error('trusted verified project required');this.#project=project;this.#table=new WebAssembly.Table({initial:0,maximum:maxSlots,element:'anyfunc'});
  }
  get stats(){return {...this.#stats,cacheEntries:this.#cache.size};}
- #snapshotId(revision){return this.#project instanceof DurableProject?revision.snapshot:this.#snapshotId(revision);}
+ #snapshotId(revision){return this.#project instanceof DurableProject?revision.snapshot:revision.snapshot.id;}
  #layout(revision){const l=layout(this.#project.exportVerified(revision));if(this.#layoutId!==null&&this.#layoutId!==l.identity)throw Error('executable topology changed');this.#layoutId=l.identity;return l;}
  development(revision){
   const l=this.#layout(revision),compiled=[],check=developmentChecker(l.entries.map(r=>r.node));
