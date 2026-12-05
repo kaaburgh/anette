@@ -1,0 +1,15 @@
+# E006d — Structurally shared persistent manifests
+
+Separate experimental durable project backed by the actual E005 ProofProject and immutable Merkle graph. Stacked on E007e (#7), independent of slice/SIMD #8. Not an automatic migration of E006 or a production storage selection.
+
+A fixed sorted symbol topology is a separate immutable object. Balanced binary manifest tree leaves hold complete node and certificate records; internal nodes hold counts and child hashes. Each object is canonical JSON with SHA-256 identity. A root references tree and topology with policy ID. SQLite WAL/FULL stores CAS metadata objects and revision/head rows in one atomic transaction. No per-object filesystem fsync; large native artifacts would still belong in an external CAS. Warm stage reads changed leaf paths, uses real incremental ProofProject obligations and independent test execution, writes changed leaves and ancestors only. Bootstrap and cold pin fully reconstruct and replay every certificate/test. Every edited witness is checked even when proof key is cached. Private candidate handle binds base generation, exact root and semantic snapshot. Publication commits all new objects + revision/head in one SQL transaction with generation CAS. Rollback fully audits target then adds generation. Old pins retain verified in-memory revision. No implicit contract edits.
+
+Trust model: trusted local DB/publisher, immutable content-addressed objects. Every accessed object is hash-checked and canonical decoded. A warm pin verifies root only and retains previously verified in-memory data, not a scan of all descendants. Latent corruption/missing untouched children may not be detected until read, audit or cold restart, and a new root could reference a corrupt untouched descendant; recovery fails closed. Warm execution does not load that unverified data. This is an explicit tradeoff vs full manifest hash on every pin, not stronger disk integrity. Full audit is available. SQLite durability depends on storage honoring sync. No untrusted agent access to database, arbitrary verdict ingestion, persistent proof receipts, schema migration, GC, remote authentication or executable gate integration. Same policy/environment and fixed topology. Rebase is a follow-up; conflict returns explicitly.
+
+Benchmark compares E006 warm full-manifest storage (no executable gate) with E006d, actual proof/test stage and durable publication on identical fixture (100-component affected frontier). Logical payload bytes are new immutable object contents, not physical DB/WAL bytes or total I/O. Different metadata storage engines are part of comparison; cannot attribute all timing difference to structural sharing. Cold replay is separately measured, may be slower from per-object reads. Samples 15 (10k: 8), 3 warmups; no general workload or LLM claim.
+
+Reproduce on Node 22.16:
+    node --test experiments/e006d/*.test.mjs
+    node experiments/e006d/bench.mjs > merkle.jsonl
+
+CI pending. Next: inspect evidence, consider batched reads/prepared statements, persistent trusted receipt versioning, rebase and executable integration without sacrificing sparse path advantage.

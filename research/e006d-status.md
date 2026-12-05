@@ -1,0 +1,3 @@
+# E006d progress
+
+New structurally shared SQLite metadata CAS and immutable Merkle manifest, real E005 evidence checking, generation CAS, rollback, cold full replay and audit. Compared to E006c full manifest with differential tests, sparse write count, no-op dedup, corruption, real process crash and competing processes. Benchmark 100/1k/10k components with same 100-node affected frontier. CI pending. No final backend choice, executable gate integration, durable evidence receipts or schema migration; warm pin trusts unchanged immutable objects and only checks root, full audit/restart verifies descendants. See experiments/e006d/README.md.
