@@ -1,0 +1,56 @@
+// Trusted control-plane pilot. No external evidence ingestion or authentication.
+import {IncrementalGraph} from '../e004/incremental.mjs';
+import {verifyCertificate,deriveCertificate,checkedInputs,execute,Rejected} from './proof.mjs';
+const ENV=Object.freeze({irSemantics:'affine-i32-v1',compiler:'concrete-interpreter-v1',target:'signed-i32',flags:[],verifier:'affine-checker-v1',policy:'proof-and-independent-tests-v1',testEnvironment:'concrete-interpreter-v1'});
+export class ProofProject{
+ #graph;#ids;#deps;#proofs=new Set();#tests=new Set();#candidates=new WeakSet();#published=new WeakSet();#active=null;#generation=0;#bootstrap;
+ constructor(nodes){
+  this.#graph=new IncrementalGraph(nodes,ENV);this.#ids=nodes.map(n=>n.id).sort();
+  this.#deps=new Map(nodes.map(n=>[n.id,n.dependencies.map(d=>{if(d.assumption!=='contract')throw Error('E005 only supports contract assumptions');return d.id;})]));
+  this.#bootstrap=this.#candidate(this.#graph.initial,0);
+ }
+ get bootstrap(){return this.#bootstrap;}
+ get active(){return this.#active;}
+ #candidate(snapshot,baseGeneration){const c=Object.freeze({snapshot,baseGeneration});this.#candidates.add(c);return c;}
+ #known(c){if(!this.#candidates.has(c))throw Error('unknown candidate');return c.snapshot;}
+ #revision(r){if(!this.#published.has(r))throw Error('unknown published revision');return r;}
+ #read(s,id){return this.#graph.inspect(s,id).fields;}
+ #dependencyFields(s,id){if(!this.#deps.has(id))throw Error('unknown component');return new Map(this.#deps.get(id).map(d=>[d,this.#read(s,d)]));}
+ inspect(c,id){return this.#graph.inspect(this.#known(c),id);}
+ stage(base,edits){
+  this.#revision(base);
+  if(!Array.isArray(edits)||edits.some(e=>!e||Object.keys(e).sort().join(',')!=='id,implementation'))throw Error('implementation edits only');
+  const r=this.#graph.update(base.snapshot,edits.map(e=>({id:e.id,patch:{implementation:e.implementation}})));
+  return {candidate:this.#candidate(r.snapshot,base.generation),impact:r.impact,stats:r.stats};
+ }
+ // Explicit trusted operation; there is no user/agent authorization layer in this pilot.
+ reviseRequirements(base,edits){
+  this.#revision(base);if(!Array.isArray(edits)||edits.some(e=>!e?.patch||Object.keys(e.patch).some(k=>!['contract','interface','tests'].includes(k))))throw Error('requirements edits only');
+  const r=this.#graph.update(base.snapshot,edits);return {candidate:this.#candidate(r.snapshot,base.generation),impact:r.impact,stats:r.stats};
+ }
+ derive(c,id){const s=this.#known(c);return deriveCertificate(this.#read(s,id),this.#dependencyFields(s,id));}
+ verify(c,id,certificate){
+  const s=this.#known(c),rec=this.#graph.inspect(s,id);
+  verifyCertificate(rec.fields,this.#dependencyFields(s,id),certificate);this.#proofs.add(rec.keys.verify);return {status:'verified',key:rec.keys.verify};
+ }
+ pending(c){const s=this.#known(c),verify=[],test=[];for(const id of this.#ids){const k=this.#graph.inspect(s,id).keys;if(!this.#proofs.has(k.verify))verify.push(id);if(!this.#tests.has(k.test))test.push(id);}return {verify,test};}
+ test(c,id){
+  const s=this.#known(c),p=this.pending(c);if(p.verify.length)throw Error('conditional proofs missing: '+p.verify.join(','));
+  const r=this.#graph.inspect(s,id),tests=r.fields.tests;if(!Array.isArray(tests)||tests.length<1||tests.length>128)throw Error('trusted test set required');
+  for(const t of tests){
+   if(!t||Object.keys(t).sort().join(',')!=='args,expected'||!Number.isInteger(t.expected)||t.expected< -2147483648||t.expected>2147483647)throw Error('invalid test case');
+   checkedInputs(r.fields.interface,r.fields.contract,t.args);
+   const actual=execute(k=>this.#read(s,k),id,t.args);
+   if(actual!==t.expected)return {status:'failed',counterexample:{args:t.args,expected:t.expected,actual}};
+  }
+  this.#tests.add(r.keys.test);return {status:'passed',cases:tests.length,key:r.keys.test};
+ }
+ #activate(snapshot){const revision=Object.freeze({snapshot,generation:++this.#generation});this.#published.add(revision);this.#active=revision;return revision;}
+ publish(c){
+  const s=this.#known(c);if(c.baseGeneration!==this.#generation)throw Error('stale candidate generation');
+  const p=this.pending(c);if(p.verify.length||p.test.length)throw Error('publication evidence missing: '+JSON.stringify(p));
+  return this.#activate(s);
+ }
+ rollback(revision,expectedGeneration){this.#revision(revision);if(expectedGeneration!==this.#generation)throw Error('stale rollback generation');return this.#activate(revision.snapshot);}
+ run(revision,id,args){const r=this.#revision(revision);return execute(k=>this.#read(r.snapshot,k),id,args);}
+}

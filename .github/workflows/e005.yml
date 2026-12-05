@@ -1,0 +1,28 @@
+name: E005
+on:
+  pull_request:
+    paths: ['experiments/e005/**', 'experiments/e004/**', '.github/workflows/e005.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e005/bench.mjs > results/e005-results.jsonl
+          node -e 'for(const l of require("fs").readFileSync("results/e005-results.jsonl","utf8").trim().split("
+")){const v=JSON.parse(l);delete v.raw;console.log(JSON.stringify(v))}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e005-evidence
+          path: results/
