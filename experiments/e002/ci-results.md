@@ -1,4 +1,6 @@
-# E002 comparative CI evidence
+# E002 comparative CI evidence — historical lazy V8 configuration
+
+**Superseded for cross-engine latency comparisons:** V8 in this run compiled function bodies lazily; Wasmtime compiled eagerly. Do not interpret the ratios below as like-for-like eager compilation. See review rerun in README.
 
 2026-12-05, source commit 120b8a2614994c1c210d59d5ec37c595c2f79dc7.
 [Workflow run 47462192691](https://github.com/kaaburgh/anette/actions/runs/47462192691). Both jobs completed successfully. Raw samples and toolchain/environment records uploaded as e002-native and e002-engines artifacts. Summaries below transcribed from CI logs. Both runners report AMD EPYC 9V74, Rust 1.100.1, Node 22.16.0; the two jobs are different machines, so compare engines within engines job and native builds against V8 within native job. No claim of controlled bare-metal equivalence.

@@ -54,3 +54,7 @@ Logical function identity and verification granularity should be independent of 
 - Done locally: simple interpreter, arithmetic body-size sweep and V8 guest-side table dispatch. Still needed: representative graph/data workloads, repeated fresh-process batches, Wasmtime guest-side table, reclamation and tuned multi-package/crate baseline.
 - Treat codegen/ABI as provisional until comparisons complete. E003 corpus/harness can be prepared independently, but language design and claimed token savings require actual held-out model trials.
 - Do not extrapolate tiny arithmetic results to real applications or verified correctness. Local runtime lacks full E001 snapshot guarantees, security, arbitrary code validation and concurrency; benchmark only.
+
+## Review rerun (H1 / E002; PR #17)
+
+Primary cross-engine comparison now uses explicitly eager V8 compilation; default lazy mode is a separate control. Both flags propagate to the fresh child processes in bench and dispatch. `readyMs` excludes checks in both cases; report first checks separately and `includingChecksMs` for complete measured edit/check phase. The original Wasmtime lock is recovered from CI 47462192691, verified against SHA-256 `fa179c2ea18adc14be686a4bc8c5fd4b52b9185747f5d4dd2f8ca5af819e7c95`, then built with `--locked`; commit the recovered lock before merging. Existing results documents are historical lazy-mode runs and do not support eager-mode magnitudes. Rerun pending. This is only a prerequisite correction; E000 will determine whether preparation is materially important.

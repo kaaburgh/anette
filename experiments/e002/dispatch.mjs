@@ -58,7 +58,9 @@ function groupBench(rounds,g){
   }
   return {n,g,rounds,warmup:WARM,samples:SAMPLES,initialMs:loaded-t0,initialIncludingChecksMs:touched-t0,rss0,rssLoaded,rssEnd:process.memoryUsage().rss,summary:Object.fromEntries(Object.keys(raw[0]).map(k=>[k,summary(raw.map(r=>r[k]))])),raw};
 }
-const args=process.argv.slice(2),env={node:process.version,v8:process.versions.v8,cpu:os.cpus()[0].model,release:os.release(),arch:os.arch()};
+const compilationMode = process.execArgv.includes('--no-wasm-lazy-compilation') ? 'eager' : 'lazy';
+const compilationFlag = compilationMode === 'eager' ? '--no-wasm-lazy-compilation' : '--wasm-lazy-compilation';
+const args=process.argv.slice(2),env={compilationMode,node:process.version,v8:process.versions.v8,cpu:os.cpus()[0].model,release:os.release(),arch:os.arch()};
 if(args[0]==='--dispatch')console.log(JSON.stringify({kind:'dispatch',env,...dispatch(Number(args[1]))}));
 else if(args[0]==='--group')console.log(JSON.stringify({kind:'group',env,...groupBench(Number(args[1]),Number(args[2]))}));
-else{for(const r of [1,16,128]){for(const a of [['--dispatch',String(r)],...([1,10,100].map(g=>['--group',String(r),String(g)]))]){const result=spawnSync(process.execPath,[fileURLToPath(import.meta.url),...a],{encoding:'utf8',maxBuffer:10*1024*1024});if(result.status!==0)throw Error(result.stderr||String(result.error));console.log(result.stdout.trim());}}}
+else{for(const r of [1,16,128]){for(const a of [['--dispatch',String(r)],...([1,10,100].map(g=>['--group',String(r),String(g)]))]){const result=spawnSync(process.execPath,[compilationFlag,fileURLToPath(import.meta.url),...a],{encoding:'utf8',maxBuffer:10*1024*1024});if(result.status!==0)throw Error(result.stderr||String(result.error));console.log(result.stdout.trim());}}}

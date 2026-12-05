@@ -1,4 +1,6 @@
-# E002b — Guest table dispatch, body size and interpreter control
+# E002b — Guest table dispatch, body size and interpreter control (historical lazy V8 configuration)
+
+These grouping results used lazy compilation. The corrected eager/lazy rerun is tracked in README; old ready values are not eager code-generation timings.
 
 Local run 2026-12-05, Node 22.16.0 / V8, AMD EPYC 9V74, Linux 6.18.64 x64. Script blob 088a3ec30e01fee7879058eabb7434902fe448df. Reproduce: node experiments/e002/dispatch.mjs > dispatch.jsonl. Every measured result checked against independent arithmetic reference; 3 dispatch + 9 grouping configurations completed. CI repeats and uploads raw data.
 
