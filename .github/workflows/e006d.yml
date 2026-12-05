@@ -15,11 +15,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.16.0'
-      - run: node --test experiments/e006d/*.test.mjs
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs experiments/e007/*.test.mjs experiments/e006d/*.test.mjs
       - run: |
           mkdir -p results
           (lscpu; uname -a; node -v) > results/environment.txt
           node experiments/e006d/bench.mjs > results/merkle.jsonl
+          node experiments/e006d/receipt-bench.mjs > results/receipts.jsonl
+          cat results/receipts.jsonl
           python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for l in open("results/merkle.jsonl") if l.strip()]'
       - uses: actions/upload-artifact@v4
         if: always()

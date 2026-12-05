@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
+import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
 import {Conflict} from '../e006/durable.mjs';
 
@@ -23,9 +24,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
- #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0};
- constructor(root,{beforeCommit}={}){
+ #db;#beforeCommit;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
+ constructor(root,{beforeCommit,receiptKey,receiptEpoch}={}){
+  if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
    this.#db.exec('PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
@@ -37,7 +39,9 @@ export class MerkleProject{
      this.#db.exec("CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE objects (digest TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE revisions (generation INTEGER PRIMARY KEY CHECK(generation>0), root TEXT NOT NULL REFERENCES objects(digest), snapshot TEXT NOT NULL, previous_generation INTEGER REFERENCES revisions(generation), kind TEXT NOT NULL CHECK(kind IN ('bootstrap','publish','rollback')), source_generation INTEGER REFERENCES revisions(generation)); CREATE TABLE head (id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER REFERENCES revisions(generation)); INSERT INTO head VALUES(1,NULL); PRAGMA user_version=1;");
      this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(POLICY);
     }else if(v!==1||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==POLICY)throw Error('unsupported merkle policy/version');
+    this.#db.exec('CREATE TABLE IF NOT EXISTS evidence (scope TEXT NOT NULL,kind TEXT NOT NULL,artifact TEXT NOT NULL,witness TEXT NOT NULL,mac TEXT NOT NULL,PRIMARY KEY(scope,kind,artifact,witness));');
     this.#db.exec('COMMIT');syncDir(dir);
+    this.#receiptQuery=this.#db.prepare('SELECT scope,kind,artifact,witness,mac FROM evidence WHERE scope=? AND kind=? AND artifact=? AND witness=?');
    }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
   }catch(e){this.#db.close();throw e;}
  }
@@ -85,12 +89,37 @@ export class MerkleProject{
   };
   walk(info.record.tree,0,info.record.count);return {nodes,certificates};
  }
- #replay(root,pending,expected){
-  this.#stats.replays++;const info=this.#info(root,pending),m=this.#manifest(info,pending),project=new ProofProject(m.nodes),c=project.bootstrap;
-  for(const x of m.certificates)project.verify(c,x.id,x.certificate);
-  for(const n of m.nodes)if(project.test(c,n.id).status!=='passed')throw Error('independent test failed: '+n.id);
+ #lookupReceipt(project,c,id,kind,certificate){
+  if(!this.#authority)return false;
+  const key=project.inspect(c,id).keys[kind];let witness='';
+  if(kind==='verify'){try{witness=certificateDigest(certificate);}catch{this.#stats.receiptMisses++;return false;}}
+  const r=this.#receiptQuery.get(this.#authority.scope,kind,key,witness);
+  const ok=project.restoreEvidence(c,id,kind,r,certificate);
+  this.#stats[ok?'receiptHits':'receiptMisses']++;return ok;
+ }
+ #checkProof(project,c,id,certificate,receipts){
+  this.#stats.proofChecks++;const r=project.verify(c,id,certificate);if(r.receipt)receipts.push(r.receipt);
+ }
+ #checkTest(project,c,id,receipts){
+  this.#stats.testChecks++;const r=project.test(c,id);if(r.status!=='passed')throw Error('independent test failed: '+id);if(r.receipt)receipts.push(r.receipt);
+ }
+ #writeReceipts(receipts){
+  if(!receipts.length)return;
+  const put=this.#db.prepare('INSERT INTO evidence(scope,kind,artifact,witness,mac) VALUES(?,?,?,?,?) ON CONFLICT(scope,kind,artifact,witness) DO UPDATE SET mac=excluded.mac');
+  for(const r of receipts)put.run(r.scope,r.kind,r.artifact,r.witness,r.mac);
+ }
+ #persistCache(receipts){
+  if(!receipts.length)return;
+  // Cache is optional. Failed cache refresh must not turn a successfully verified pin into an unverified one.
+  try{this.#db.exec('BEGIN IMMEDIATE');try{this.#writeReceipts(receipts);this.#db.exec('COMMIT');}catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}}
+  catch{this.#stats.receiptWriteFailures++;}
+ }
+ #replay(root,pending,expected,{useReceipts=true}={}){
+  this.#stats.replays++;const info=this.#info(root,pending),m=this.#manifest(info,pending),project=new ProofProject(m.nodes,{receiptAuthority:this.#authority}),c=project.bootstrap,receipts=[];
+  for(const x of m.certificates)if(!useReceipts||!this.#lookupReceipt(project,c,x.id,'verify',x.certificate))this.#checkProof(project,c,x.id,x.certificate,receipts);
+  for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
   const revision=project.publish(c);if(expected!==undefined&&revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
-  return {info,project,revision};
+  return {info,project,revision,receipts};
  }
  #seal(base,root,snapshot,kind,objects,cache){
   const h=Object.freeze({baseGeneration:base,root,snapshot});this.#candidates.set(h,{base,root,snapshot,kind,objects,cache});return h;
@@ -108,7 +137,7 @@ export class MerkleProject{
   };
   const topology=this.#put({kind:'topology',ids},objects),tree=build(0,ids.length);
   const root=this.#put({kind:'manifest',policy:POLICY,count:ids.length,topology,tree},objects);
-  const checked=this.#replay(root,objects);return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked});
+  const checked=this.#replay(root,objects,undefined,{useReceipts:false});return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
  }
  #pinned(h){const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
  pin(g=this.head()){
@@ -118,11 +147,11 @@ export class MerkleProject{
    // Audit/restart verifies every referenced object. Warm execution uses in-memory checked data.
    this.#root(row.root);checked=this.#warm;this.#stats.warmPins++;
    if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
-  }else checked=this.#replay(row.root,undefined,row.snapshot);
+  }else{checked=this.#replay(row.root,undefined,row.snapshot);this.#persistCache(checked.receipts);}
   this.#warm=checked;const pin=Object.freeze({generation:g,root:row.root,snapshot:row.snapshot});this.#pins.set(pin,checked);return pin;
  }
  exportManifest(pin){const p=this.#pinned(pin);return this.#manifest(this.#info(p.info.root));}
- audit(g=this.head()){const row=this.#row(g),checked=this.#replay(row.root,undefined,row.snapshot);return {generation:g,root:checked.info.root,snapshot:checked.revision.snapshot.id};}
+ audit(g=this.head()){const row=this.#row(g),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});return {generation:g,root:checked.info.root,snapshot:checked.revision.snapshot.id};}
  stage(base,edits){
   const p=this.#pinned(base),info=p.info;
   if(!Array.isArray(edits)||edits.length===0)throw Error('nonempty implementation edits required');
@@ -132,10 +161,10 @@ export class MerkleProject{
    if(i===undefined||replacements.has(i))throw Error('unknown or duplicate edit');
    const old=this.#lookup(info,i);replacements.set(i,{kind:'leaf',node:{...old.node,implementation:e.implementation},certificate:e.certificate});
   }
-  const {candidate}=p.project.stage(p.revision,[...replacements.values()].map(l=>({id:l.node.id,implementation:l.node.implementation})));
+  const receipts=[];const {candidate}=p.project.stage(p.revision,[...replacements.values()].map(l=>({id:l.node.id,implementation:l.node.implementation})));
   const required=new Set([...replacements.values()].map(l=>l.node.id).concat(p.project.pending(candidate).verify));
-  for(const id of required){const i=info.index.get(id),l=replacements.get(i)??this.#lookup(info,i);p.project.verify(candidate,id,l.certificate);}
-  for(const id of p.project.pending(candidate).test)if(p.project.test(candidate,id).status!=='passed')throw Error('independent test failed: '+id);
+  for(const id of required){const i=info.index.get(id),l=replacements.get(i)??this.#lookup(info,i);this.#checkProof(p.project,candidate,id,l.certificate,receipts);}
+  for(const id of p.project.pending(candidate).test)this.#checkTest(p.project,candidate,id,receipts);
   const remaining=p.project.pending(candidate);if(remaining.verify.length||remaining.test.length)throw Error('publication evidence missing');
   const objects=new Map(),indices=[...replacements.keys()].sort((a,b)=>a-b);
   const update=(h,lo,n,changed)=>{
@@ -146,10 +175,10 @@ export class MerkleProject{
   };
   const tree=update(info.record.tree,0,info.record.count,indices),record={...info.record,tree},root=this.#put(record,objects);
   this.#stats.incrementalStages++;
-  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record}});
+  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts});
  }
  run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
- #commit(base,root,snapshot,kind,objects,source=null){
+ #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){
   gen(base,true);const next=gen(base+1);let newObjects=0,newBytes=0;
   this.#db.exec('BEGIN IMMEDIATE');
   try{
@@ -160,7 +189,7 @@ export class MerkleProject{
     if(insert.run(id,bytes).changes===1){newObjects++;newBytes+=bytes.length;}
     else if(!Buffer.from(read.get(id).payload).equals(bytes))throw Error('Merkle object corruption '+id);
    }
-   this.#root(root);
+   this.#root(root);this.#writeReceipts(receipts);
    this.#db.prepare('INSERT INTO revisions(generation,root,snapshot,previous_generation,kind,source_generation) VALUES(?,?,?,?,?,?)').run(next,root,snapshot,base||null,kind,source);
    if(this.#db.prepare('UPDATE head SET generation=? WHERE id=1 AND generation IS ?').run(next,base||null).changes!==1)throw Error('head compare-and-swap failed');
    this.#beforeCommit?.();this.#db.exec('COMMIT');
@@ -170,7 +199,7 @@ export class MerkleProject{
  }
  publish(candidate){
   const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
-  const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects);
+  const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
    let checked=c.cache.checked;
    if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate)};
@@ -180,7 +209,7 @@ export class MerkleProject{
   return committed;
  }
  rollback(target,expectedGeneration){
-  gen(expectedGeneration);const row=this.#row(target),checked=this.#replay(row.root,undefined,row.snapshot);
-  const r=this.#commit(expectedGeneration,row.root,row.snapshot,'rollback',new Map(),target);this.#warm=checked;return r;
+  gen(expectedGeneration);const row=this.#row(target),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});
+  const r=this.#commit(expectedGeneration,row.root,row.snapshot,'rollback',new Map(),target,checked.receipts);this.#warm=checked;return r;
  }
 }
