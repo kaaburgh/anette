@@ -9,3 +9,7 @@ A proof-key cache hit is NOT permission to publish: it means local reasoning may
 Example: root -> caller -> leaf with contract-only edges. Leaf implementation edit invalidates leaf codegen/proof and all three behavior-test keys. Leaf contract edit invalidates leaf and caller proof, not root local proof, assuming caller contract remains unchanged and is re-established. Changes in implementation-dependent transitive footprint invalidate dependents conservatively.
 
 Limits: full graph recomputation, quadratic transitive closures possible, no large-graph benchmark, recursion/cycles rejected, JSON fixture input only, no durable CAS, no resource limits, no actual verifier/SDK API or LLM study. Not a security boundary or final format. Next: scalable reverse-edge invalidation and persistent CAS, compare against full recomputation; then integrate actual evidence and API. Do not select IR from reference token counts. E003 genuine model trials remain pending.
+
+## Review correction (H3 / E004 prerequisite)
+
+The dependency-first worklist now reads updated records from a transaction-local overlay. The final sorted changed records are applied in a single Merkle traversal; each touched branch is hashed at most once, and untouched branches are shared. Same digest domains, topology, invalidation and public API; no new infrastructure. Existing full-rebuild differential oracle retained, with an additional overlapping multi-edit/non-power-of-two test. Rerun original sparse-frontier and deep-chain benchmarks before interpreting the effect. CI pending.

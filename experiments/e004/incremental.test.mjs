@@ -42,3 +42,20 @@ test('iterative DAG initialization and update handles deep chain',()=>{
  const nodes=Array.from({length:3000},(_,i)=>node('c'+i,i?[{id:'c'+(i-1),assumption:'contract'}]:[])),g=new IncrementalGraph(nodes,env);
  const r=g.update(g.initial,[{id:'c0',patch:{implementation:{body:'edit'}}}]);assert.equal(r.stats.visited,3000);assert.equal(r.impact.codegen.length,1);assert.equal(r.impact.test.length,3000);
 });
+
+test('batched Merkle update across non-power-of-two tree and overlapping dependency frontiers', () => {
+  const nodes = randomGraph(127, 39);
+  const g = new IncrementalGraph(nodes, env);
+  const base = g.initial;
+  const edits = nodes.filter((_, i) => i % 3 === 0).map(n => ({
+    id: n.id,
+    patch: {implementation: {body: 'new-' + n.id}, contract: {v: n.id}},
+  }));
+  const r = g.update(base, edits);
+  check(g, base, r.snapshot, r.impact);
+  const reversed = g.update(base, [...edits].reverse());
+  assert.equal(reversed.snapshot.id, r.snapshot.id);
+  assert.deepEqual(reversed.impact, r.impact);
+  const fresh = new IncrementalGraph(nodes, env);
+  assert.deepEqual(g.export(base), fresh.export(fresh.initial));
+});

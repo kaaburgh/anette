@@ -18,7 +18,24 @@ function leaf(record){return Object.freeze({record,digest:h('leaf',record.digest
 function branch(left,right){return Object.freeze({left,right,digest:h('branch',[left.digest,right.digest])});}
 function build(records,lo=0,hi=records.length){if(hi-lo===1)return leaf(records[lo]);const m=(lo+hi)>>1;return branch(build(records,lo,m),build(records,m,hi));}
 function get(root,i,lo,hi){while(hi-lo>1){const m=(lo+hi)>>1;if(i<m){root=root.left;hi=m;}else{root=root.right;lo=m;}}return root.record;}
-function set(root,i,record,lo,hi){if(hi-lo===1)return leaf(record);const m=(lo+hi)>>1;return i<m?branch(set(root.left,i,record,lo,m),root.right):branch(root.left,set(root.right,i,record,m,hi));}
+// The dependency worklist reads an overlay. Hash each touched Merkle branch
+// just once, after the final records are known. Untouched subtrees are shared.
+function applyRecords(root, changes, begin, end, lo, hi) {
+  if (begin === end) return root;
+  if (hi - lo === 1) return leaf(changes[begin][1]);
+  const mid = (lo + hi) >> 1;
+  let a = begin;
+  let b = end;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (changes[m][0] < mid) a = m + 1;
+    else b = m;
+  }
+  return branch(
+    applyRecords(root.left, changes, begin, a, lo, mid),
+    applyRecords(root.right, changes, a, end, mid, hi),
+  );
+}
 class MinHeap{
   #a=[];
   get size(){return this.#a.length;}
@@ -59,19 +76,23 @@ export class IncrementalGraph{
   inspect(s,id){const i=this.#lookup(id);return get(this.#root(s),i,0,this.#ids.length);}
   export(s){const r=this.#root(s);return this.#ids.map((id,i)=>({id,...get(r,i,0,this.#ids.length).fields,dependencies:this.#deps[i].map(d=>({id:this.#ids[d.index],assumption:d.assumption}))}));}
   update(s,changes){
-    let root=this.#root(s);const n=this.#ids.length;if(!Array.isArray(changes))throw Error('expected edits');
+    const root=this.#root(s);const n=this.#ids.length;if(!Array.isArray(changes))throw Error('expected edits');
     const patches=new Map(),heap=new MinHeap(),queued=new Set();
+    const overlay = new Map();
+    const read = i => overlay.get(i) ?? get(root, i, 0, n);
     function enqueue(i,rank){if(!queued.has(i)){queued.add(i);heap.push(rank);}}
     for(const c of changes){if(!c||!c.patch||Object.getPrototypeOf(c.patch)!==Object.prototype||Object.keys(c.patch).some(k=>!FIELDS.includes(k)))throw Error('invalid patch; topology edits require rebuild');const i=this.#lookup(c.id);if(patches.has(i))throw Error('duplicate edit');patches.set(i,copy(c.patch));enqueue(i,this.#rank[i]);}
     const impact={codegen:[],verify:[],test:[]};let visited=0,rewritten=0,edgesScanned=0;
     while(heap.size){
-      const i=this.#order[heap.pop()];visited++;const old=get(root,i,0,n),fields=patches.has(i)?copy({...old.fields,...patches.get(i)}):old.fields;
-      const next=this.#record(i,fields,j=>get(root,j,0,n));if(next.digest===old.digest)continue;
+      const i=this.#order[heap.pop()];visited++;const old=read(i),fields=patches.has(i)?copy({...old.fields,...patches.get(i)}):old.fields;
+      const next=this.#record(i,fields,read);if(next.digest===old.digest)continue;
       for(const k of KINDS)if(next.keys[k]!==old.keys[k])impact[k].push(this.#ids[i]);
-      root=set(root,i,next,0,n);rewritten++;
+      overlay.set(i,next);rewritten++;
       if(old.footprint!==next.footprint){for(const p of this.#parents[i]){edgesScanned++;enqueue(p,this.#rank[p]);}}
     }
     for(const k of KINDS)impact[k].sort(cmp);
-    return {snapshot:this.#handle(root),impact,stats:{visited,rewritten,edgesScanned}};
+    const records = [...overlay].sort((a, b) => a[0] - b[0]);
+    const nextRoot = applyRecords(root, records, 0, records.length, 0, n);
+    return {snapshot:this.#handle(nextRoot),impact,stats:{visited,rewritten,edgesScanned}};
   }
 }
