@@ -20,7 +20,7 @@ jobs:
       - run: |
           mkdir -p e003-out
           (lscpu; uname -a; node -v; rustc -Vv; python3 --version) | tee e003-out/environment.txt
-          node --test experiments/e003/ir.test.mjs
+          node --test experiments/e003/ir.test.mjs experiments/e003/trial-runner.test.mjs
           node experiments/e003/evaluate.mjs e003-out
           node experiments/e003/bench.mjs > e003-out/lowering.json
       - run: |
@@ -48,3 +48,4 @@ jobs:
           node experiments/e003/evaluate.mjs e003-out
           docker build -t anette-e003-judge:local experiments/e003
           node experiments/e003/sandbox-smoke.mjs e003-out
+          node experiments/e003/mock-trial-smoke.mjs
