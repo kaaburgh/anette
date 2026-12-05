@@ -30,3 +30,27 @@ export function vectors(t,seed=0x5eeda123,kind='holdout'){
   else throw Error('unknown vector kind');
   return args.map(a=>({args:a,expected:U(t.oracle(...a))}));
 }
+
+// Trial-only additional seed-dependent correlated boundary probes. Keep the
+// static reference corpus unchanged so historical reference counts still mean
+// the same thing. The trial judge never returns hidden inputs or diagnostics.
+export function trialVectors(task, seed, kind) {
+  const base = vectors(task, seed, kind);
+  if (kind !== 'holdout') return base;
+  if (!Number.isInteger(seed) || seed < 1 || seed > 4294967295) {
+    throw Error('explicit secret holdout seed required');
+  }
+  const rng = random((seed ^ 0x8e71bc39) >>> 0);
+  const seen = new Set([...vectors(task, seed, 'public'), ...base].map(v => v.args.join(',')));
+  const out = [...base];
+  for (let i = 0; i < 256; i++) {
+    const anchor = EDGES[rng() % EDGES.length];
+    const args = task.params.map(() => (anchor + (rng() % 129) - 64) >>> 0);
+    const key = args.join(',');
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({args, expected: U(task.oracle(...args))});
+    }
+  }
+  return out;
+}

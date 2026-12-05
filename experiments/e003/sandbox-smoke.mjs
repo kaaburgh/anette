@@ -7,3 +7,10 @@ const bad=path.join(dir,'bad.air');fs.writeFileSync(bad,'(fn (x k) (add true k))
 const wrongSig=path.join(dir,'wrong.wat');fs.writeFileSync(wrongSig,'(module (func (export "run") (param f64 f64) (result f64) f64.const 0))');check('wat',wrongSig,'rejected','public','interface');
 const memory=path.join(dir,'memory.wat');fs.writeFileSync(memory,'(module (memory 1) (func (export "run") (param i32 i32) (result i32) i32.const 0))');check('wat',memory,'rejected','public','interface');
 const unsafe=path.join(dir,'unsafe.rs');fs.writeFileSync(unsafe,'fn run(x:u32,k:u32)->u32{unsafe{std::ptr::read(&x)} ^ k}');check('rust',unsafe,'rejected','public','compile');
+
+const infiniteWat = path.join(dir, 'infinite.wat');
+fs.writeFileSync(infiniteWat, '(module (func (export "run") (param i32 i32) (result i32) (loop (br 0)) i32.const 0))');
+check('wat', infiniteWat, 'rejected', 'public', 'timeout');
+const infiniteRust = path.join(dir, 'infinite.rs');
+fs.writeFileSync(infiniteRust, 'fn run(_:u32,_:u32)->u32 { loop { std::hint::spin_loop(); } }');
+check('rust', infiniteRust, 'rejected', 'public', 'timeout');

@@ -46,24 +46,33 @@ function totals(attempts){
  for(const k of keys){const a=attempts.map(v=>v.usage?.[k]??null);out[k]=a.every(v=>v!==null)?a.reduce((s,v)=>s+v,0):null;out[k+'Known']=a.filter(v=>v!==null).reduce((s,v)=>s+v,0);out[k+'Missing']=a.filter(v=>v===null).length;}
  return out;
 }
-export async function runTrial(row,{complete,judge,repairs=2,onAttempt=()=>{}}){
+// Optional, explicitly recorded transport normalization. Never select one of
+// several code blocks or remove prose. It is not a syntax repair.
+export function unwrapFence(source) {
+  const match = source.trim().match(/^\x60\x60\x60[ A-Za-z0-9_+.-]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60[ \t]*$/);
+  if (!match || /(?:^|\n)[ \t]*\x60\x60\x60/.test(match[1])) return source;
+  return match[1];
+}
+export async function runTrial(row,{complete,judge,repairs=2,onAttempt=()=>{},acceptFence=false}){
  const start=performance.now(),messages=[{role:'user',content:row.prompt}],attempts=[];
  function finish(status,extra={}){return {trialId:row.trialId,model:row.model,task:row.task,rep:row.rep,format:row.format,status,attempts,usage:totals(attempts),wallMs:performance.now()-start,...extra};}
  for(let i=0;i<=repairs;i++){
   const result=await complete(row.model,messages.map(m=>({...m}))),{source,...meta}=result;
   const a={attempt:i,...meta};attempts.push(a);
   if(result.status!=='completed'){await onAttempt(a,source);return finish('provider_error');}
+  const candidate = acceptFence ? unwrapFence(source) : source;
+  a.envelopeRemoved = candidate !== source;
   let pub;
   if(result.finishReason==='length')pub={status:'rejected',code:'truncated'};
   else if(Buffer.byteLength(source)>MAX_SOURCE)pub={status:'rejected',code:'source_too_large'};
   else if(!source.trim())pub={status:'rejected',code:'empty_source'};
-  else pub=await judge(source,'public',i);
+  else pub=await judge(candidate,'public',i);
   a.public=pub;await onAttempt(a,source);
   if(!['passed','failed','rejected'].includes(pub.status))return finish('judge_error');
   if(pub.status==='passed'){
    // Exactly one held-out evaluation; no result, seed or counterexample returned to model.
-   const h=await judge(source,'holdout',i);
-   const holdout={status:h.status,...(Number.isInteger(h.cases)?{cases:h.cases}:{}),...(Number.isFinite(h.judgeWallMs)?{judgeWallMs:h.judgeWallMs}:{})};
+   const h=await judge(candidate,'holdout',i);
+   const holdout={status:h.status,...(['timeout','compile_timeout'].includes(h.code)?{code:h.code}:{}),...(Number.isInteger(h.cases)?{cases:h.cases}:{}),...(Number.isFinite(h.judgeWallMs)?{judgeWallMs:h.judgeWallMs}:{})};
    return finish(h.status==='passed'?'accepted':['failed','rejected'].includes(h.status)?'holdout_failed':'judge_error',{holdout});
   }
   if(i===repairs)return finish('public_failed');
