@@ -1,3 +1,4 @@
+import {pairedComparisons} from './paired-statistics.mjs';
 import fs from 'node:fs';import path from 'node:path';import {validatePlan} from './trial-runner.mjs';
 const out=path.resolve(process.argv[2]||'.'),rows=validatePlan(fs.readFileSync(path.join(out,'plan.jsonl'),'utf8').split(/\r?\n/).filter(l=>l.trim()).map(JSON.parse));
 const prices=process.argv[3]?JSON.parse(fs.readFileSync(process.argv[3],'utf8')):null;
@@ -31,4 +32,4 @@ for(const [k,rs] of groups){
  metrics.push({model,format,usageBreakdown:usageBreakdown(done,attempted,accepted),publicTimeouts,holdoutTimeouts,planned:rs.length,attempted:attempted.length,completed:done.length,accepted,counts,acceptedPerAttempted:attempted.length?accepted/attempted.length:null,knownTokens:tokenTotal,unknownUsageTrials:attempted.length-tokenKnown.length,tokensPerAccepted:allKnown&&accepted?tokenTotal/accepted:null,knownCost:prices?totalCost:null,costPerAccepted:prices&&allCost&&accepted?totalCost/accepted:null,wallMsPerAccepted:attempted.length===done.length&&accepted?done.reduce((s,r)=>s+r.wallMs,0)/accepted:null});
 }
 const paired={};for(const [k,rs] of blocks){const [model]=JSON.parse(k);if(!paired[model])paired[model]={planned:0,complete:0,allAccepted:0};paired[model].planned++;if(rs.every(r=>!['interrupted','not_started'].includes(r.status))){paired[model].complete++;if(rs.every(r=>r.status==='accepted'))paired[model].allAccepted++;}}
-console.log(JSON.stringify({metrics,paired,notes:'Costs use optional user-supplied rates per million tokens, not provider invoices. Reasoning tokens are already part of completion tokens; cached tokens are a subset of input. Interrupted requests may have unreported billed usage. No claim from incomplete blocks.'},null,2));
+console.log(JSON.stringify({metrics,paired,comparisons:pairedComparisons([...results.values()]),notes:'Costs use optional user-supplied rates per million tokens, not provider invoices. Reasoning tokens are already part of completion tokens; cached tokens are a subset of input. Interrupted requests may have unreported billed usage. No claim from incomplete blocks.'},null,2));
