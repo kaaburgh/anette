@@ -1,7 +1,6 @@
 name: E003c CPU model pilot
 on:
-  push:
-    branches: ['experiment/e003c-cpu-model-pilot']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
