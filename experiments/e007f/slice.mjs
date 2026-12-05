@@ -44,11 +44,11 @@ export function interpret(program,data,param){
 function u(n){const a=[];do{const b=n&127;n>>>=7;a.push(b|(n?128:0));}while(n);return a;}
 function s(n){const a=[];for(;;){const b=n&127;n>>=7;const done=(n===0&&!(b&64))||(n===-1&&!!(b&64));a.push(b|(done?0:128));if(done)return a;}}
 const sec=(i,a)=>[i,...u(a.length),...a],name=x=>[x.length,...Buffer.from(x)],get=i=>[0x20,i],set=i=>[0x21,i],con=x=>[0x41,...s(x)];
-function expr(x){
+export function expressionBytes(x){
  if(typeof x==='number')return con(x);
  if(typeof x==='string')return get(variables.get(x));
- if(x[0]==='if')return [...expr(x[1]),0x04,0x7f,...expr(x[2]),0x05,...expr(x[3]),0x0b];
- return [...expr(x[1]),...expr(x[2]),arithmetic.get(x[0])??compare.get(x[0])];
+ if(x[0]==='if')return [...expressionBytes(x[1]),0x04,0x7f,...expressionBytes(x[2]),0x05,...expressionBytes(x[3]),0x0b];
+ return [...expressionBytes(x[1]),...expressionBytes(x[2]),arithmetic.get(x[0])??compare.get(x[0])];
 }
 export function emit(program){
  verify(program);
@@ -57,7 +57,7 @@ export function emit(program){
  ...con(program.init),...set(2),...con(0),...set(3),
  0x02,0x40,0x03,0x40,...get(3),...get(0),0x4f,0x0d,1,
  ...get(3),...con(2),0x74,0x28,2,0,...set(4),
- ...expr(program.step),...set(2),...get(3),...con(1),0x6a,...set(3),0x0c,0,0x0b,0x0b,...get(2),0x0b];
+ ...expressionBytes(program.step),...set(2),...get(3),...con(1),0x6a,...set(3),0x0c,0,0x0b,0x0b,...get(2),0x0b];
  return Uint8Array.from([0,97,115,109,1,0,0,0,...sec(1,[1,0x60,2,0x7f,0x7f,1,0x7f]),...sec(3,[1,0]),...sec(5,[1,1,4,4]),...sec(7,[2,...name('memory'),2,0,...name('run'),0,0]),...sec(10,[1,...u(body.length),...body])]);
 }
 export function instantiate(program,binary,checker){

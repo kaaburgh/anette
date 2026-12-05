@@ -4,7 +4,7 @@ import {verify,CAP} from './slice.mjs';
 const binaryOps={add:106,sub:107,mul:108,and:113,or:114,xor:115,shl:116,shr_u:118,eq:70,ne:71,lt_s:72,lt_u:73,gt_s:74,gt_u:75};
 const regs={param:1,acc:2,idx:3,item:4};
 function bad(msg){throw Error('translation: '+msg);}
-class Reader{
+export class Reader{
  constructor(b){this.b=Uint8Array.from(b);this.p=0;}
  byte(){if(this.p>=this.b.length)bad('truncated');return this.b[this.p++];}
  exact(...a){for(const x of a)if(this.byte()!==x)bad('unexpected byte at '+(this.p-1));}
@@ -23,12 +23,19 @@ export function checkTranslation(bytes,program){
  q=r.section(7);q.exact(2);q.name('memory');q.exact(2,0);q.name('run');q.exact(0,0);q.end();
  q=r.section(10);q.exact(1);const b=q.sub();q.end();r.end();
  const get=i=>b.exact(32,i),set=i=>b.exact(33,i),con=x=>{b.exact(65);if(b.signed()!==x)bad('wrong constant');};
- function expr(x){if(typeof x==='number'){con(x);return;}if(typeof x==='string'){get(regs[x]);return;}if(x[0]==='if'){expr(x[1]);b.exact(4,127);expr(x[2]);b.exact(5);expr(x[3]);b.exact(11);return;}expr(x[1]);expr(x[2]);b.exact(binaryOps[x[0]]);}
+
  b.exact(1,3,127);get(0);con(CAP);b.exact(75,4,64,0,11);
  con(program.init);set(2);con(0);set(3);
  b.exact(2,64,3,64);get(3);get(0);b.exact(79,13,1);
  get(3);con(2);b.exact(116,40,2,0);set(4);
- expr(program.step);set(2);get(3);con(1);b.exact(106);set(3);b.exact(12,0,11,11);get(2);b.exact(11);b.end();
+ checkExpression(b,program.step);set(2);get(3);con(1);b.exact(106);set(3);b.exact(12,0,11,11);get(2);b.exact(11);b.end();
  if(!WebAssembly.validate(bytes))bad('engine validation');
  return true;
+}
+
+export function checkExpression(b,x){
+ if(typeof x==='number'){b.exact(65);if(b.signed()!==x)bad('wrong expression constant');return;}
+ if(typeof x==='string'){b.exact(32,regs[x]);return;}
+ if(x[0]==='if'){checkExpression(b,x[1]);b.exact(4,127);checkExpression(b,x[2]);b.exact(5);checkExpression(b,x[3]);b.exact(11);return;}
+ checkExpression(b,x[1]);checkExpression(b,x[2]);b.exact(binaryOps[x[0]]);
 }
