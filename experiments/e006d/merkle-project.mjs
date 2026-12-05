@@ -1,0 +1,215 @@
+// Trusted local experiment: structurally shared metadata and real proof/test gating.
+import fs from 'node:fs';
+import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
+import {ProofProject} from '../e005/project.mjs';
+import {Conflict} from '../e006/durable.mjs';
+
+const POLICY='merkle-affine-proof-test-v1',MAX_NODES=10000,MAX_OBJECT=2*1024*1024;
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const digest=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+const cmp=(a,b)=>a<b?-1:a>b?1:0;
+const validId=x=>typeof x==='string'&&/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(x);
+function canonical(x){
+ if(x===null||typeof x==='string'||typeof x==='boolean'||(typeof x==='number'&&Number.isFinite(x)))return JSON.stringify(x);
+ if(Array.isArray(x)){if(Object.keys(x).length!==x.length||Array.from({length:x.length},(_,i)=>Object.hasOwn(x,i)).includes(false))throw Error('sparse/non-JSON array');return '['+x.map(canonical).join(',')+']';}
+ if(x&&Object.getPrototypeOf(x)===Object.prototype)return '{'+Object.keys(x).sort(cmp).map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}';
+ throw Error('non-JSON value');
+}
+function shape(x,keys){if(!x||Object.getPrototypeOf(x)!==Object.prototype||Object.keys(x).length!==keys.length||keys.some(k=>!Object.hasOwn(x,k)))throw Error('invalid object shape');}
+function normalized(x){return JSON.parse(canonical(x));}
+function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error('invalid generation');return x;}
+function split(n){return Math.floor(n/2);}
+function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+export class MerkleProject{
+ #db;#beforeCommit;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
+ constructor(root,{beforeCommit,receiptKey,receiptEpoch}={}){
+  if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
+  const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
+  try{
+   this.#db.exec('PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
+   this.#db.exec('BEGIN IMMEDIATE');
+   try{
+    const v=this.#db.prepare('PRAGMA user_version').get().user_version;
+    if(v===0){
+     if(this.#db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)throw Error('unknown existing database');
+     this.#db.exec("CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE objects (digest TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE revisions (generation INTEGER PRIMARY KEY CHECK(generation>0), root TEXT NOT NULL REFERENCES objects(digest), snapshot TEXT NOT NULL, previous_generation INTEGER REFERENCES revisions(generation), kind TEXT NOT NULL CHECK(kind IN ('bootstrap','publish','rollback')), source_generation INTEGER REFERENCES revisions(generation)); CREATE TABLE head (id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER REFERENCES revisions(generation)); INSERT INTO head VALUES(1,NULL); PRAGMA user_version=1;");
+     this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(POLICY);
+    }else if(v!==1||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==POLICY)throw Error('unsupported merkle policy/version');
+    this.#db.exec('CREATE TABLE IF NOT EXISTS evidence (scope TEXT NOT NULL,kind TEXT NOT NULL,artifact TEXT NOT NULL,witness TEXT NOT NULL,mac TEXT NOT NULL,PRIMARY KEY(scope,kind,artifact,witness));');
+    this.#db.exec('COMMIT');syncDir(dir);
+    this.#receiptQuery=this.#db.prepare('SELECT scope,kind,artifact,witness,mac FROM evidence WHERE scope=? AND kind=? AND artifact=? AND witness=?');
+   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
+  }catch(e){this.#db.close();throw e;}
+ }
+ close(){this.#warm=null;this.#db.close();}
+ get stats(){return {...this.#stats};}
+ storage(){const r=this.#db.prepare('SELECT count(*) AS objects,coalesce(sum(length(payload)),0) AS bytes FROM objects').get();return {...r};}
+ head(){const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:gen(r.generation);}
+ history(){return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
+ #row(g){gen(g);const r=this.#db.prepare('SELECT * FROM revisions WHERE generation=?').get(g);if(!r||!digest(r.root)||!digest(r.snapshot))throw Error('unknown or invalid revision');return r;}
+ #put(value,pending){const bytes=Buffer.from(canonical(value));if(bytes.length>MAX_OBJECT)throw Error('object too large');const id=sha(bytes);pending.set(id,bytes);return id;}
+ #read(id,pending){
+  if(!digest(id))throw Error('invalid object digest');this.#stats.objectReads++;
+  const raw=pending?.get(id)??this.#db.prepare('SELECT payload FROM objects WHERE digest=?').get(id)?.payload;
+  if(raw===undefined)throw Error('missing Merkle object '+id);
+  const bytes=Buffer.from(raw);if(bytes.length>MAX_OBJECT||sha(bytes)!==id)throw Error('Merkle object corruption '+id);
+  const value=JSON.parse(bytes.toString('utf8'));if(!Buffer.from(canonical(value)).equals(bytes))throw Error('noncanonical Merkle object');return value;
+ }
+ #root(root,pending){
+  const record=this.#read(root,pending);shape(record,['kind','policy','count','topology','tree']);
+  if(record.kind!=='manifest'||record.policy!==POLICY||!Number.isInteger(record.count)||record.count<1||record.count>MAX_NODES||!digest(record.topology)||!digest(record.tree))throw Error('invalid manifest root');
+  return record;
+ }
+ #info(root,pending){
+  const record=this.#root(root,pending),t=this.#read(record.topology,pending);shape(t,['kind','ids']);
+  if(t.kind!=='topology'||!Array.isArray(t.ids)||t.ids.length!==record.count||t.ids.some((id,i)=>!validId(id)||(i>0&&cmp(t.ids[i-1],id)>=0)))throw Error('invalid topology');
+  return {root,record,ids:t.ids,index:new Map(t.ids.map((id,i)=>[id,i]))};
+ }
+ #leaf(value,id){
+  shape(value,['kind','node','certificate']);if(value.kind!=='leaf')throw Error('expected leaf');
+  shape(value.node,['id','interface','contract','implementation','tests','dependencies']);
+  if(value.node.id!==id)throw Error('leaf identity mismatch');return value;
+ }
+ #branch(value,count){shape(value,['kind','count','left','right']);if(value.kind!=='branch'||value.count!==count||!digest(value.left)||!digest(value.right))throw Error('invalid branch');return value;}
+ #lookup(info,index,pending){
+  let h=info.record.tree,lo=0,n=info.record.count;
+  while(n>1){const b=this.#branch(this.#read(h,pending),n),k=split(n);if(index<lo+k){h=b.left;n=k;}else{h=b.right;lo+=k;n-=k;}}
+  if(lo!==index)throw Error('leaf index mismatch');return this.#leaf(this.#read(h,pending),info.ids[index]);
+ }
+ #manifest(info,pending){
+  const nodes=[],certificates=[];
+  const walk=(h,lo,n)=>{
+   const v=this.#read(h,pending);
+   if(n===1){const l=this.#leaf(v,info.ids[lo]);nodes.push(l.node);certificates.push({id:l.node.id,certificate:l.certificate});return;}
+   const b=this.#branch(v,n),k=split(n);walk(b.left,lo,k);walk(b.right,lo+k,n-k);
+  };
+  walk(info.record.tree,0,info.record.count);return {nodes,certificates};
+ }
+ #lookupReceipt(project,c,id,kind,certificate){
+  if(!this.#authority)return false;
+  const key=project.inspect(c,id).keys[kind];let witness='';
+  if(kind==='verify'){try{witness=certificateDigest(certificate);}catch{this.#stats.receiptMisses++;return false;}}
+  const r=this.#receiptQuery.get(this.#authority.scope,kind,key,witness);
+  const ok=project.restoreEvidence(c,id,kind,r,certificate);
+  this.#stats[ok?'receiptHits':'receiptMisses']++;return ok;
+ }
+ #checkProof(project,c,id,certificate,receipts){
+  this.#stats.proofChecks++;const r=project.verify(c,id,certificate);if(r.receipt)receipts.push(r.receipt);
+ }
+ #checkTest(project,c,id,receipts){
+  this.#stats.testChecks++;const r=project.test(c,id);if(r.status!=='passed')throw Error('independent test failed: '+id);if(r.receipt)receipts.push(r.receipt);
+ }
+ #writeReceipts(receipts){
+  if(!receipts.length)return;
+  const put=this.#db.prepare('INSERT INTO evidence(scope,kind,artifact,witness,mac) VALUES(?,?,?,?,?) ON CONFLICT(scope,kind,artifact,witness) DO UPDATE SET mac=excluded.mac');
+  for(const r of receipts)put.run(r.scope,r.kind,r.artifact,r.witness,r.mac);
+ }
+ #persistCache(receipts){
+  if(!receipts.length)return;
+  // Cache is optional. Failed cache refresh must not turn a successfully verified pin into an unverified one.
+  try{this.#db.exec('BEGIN IMMEDIATE');try{this.#writeReceipts(receipts);this.#db.exec('COMMIT');}catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}}
+  catch{this.#stats.receiptWriteFailures++;}
+ }
+ #replay(root,pending,expected,{useReceipts=true}={}){
+  this.#stats.replays++;const info=this.#info(root,pending),m=this.#manifest(info,pending),project=new ProofProject(m.nodes,{receiptAuthority:this.#authority}),c=project.bootstrap,receipts=[];
+  for(const x of m.certificates)if(!useReceipts||!this.#lookupReceipt(project,c,x.id,'verify',x.certificate))this.#checkProof(project,c,x.id,x.certificate,receipts);
+  for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
+  const revision=project.publish(c);if(expected!==undefined&&revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
+  return {info,project,revision,receipts};
+ }
+ #seal(base,root,snapshot,kind,objects,cache){
+  const h=Object.freeze({baseGeneration:base,root,snapshot});this.#candidates.set(h,{base,root,snapshot,kind,objects,cache});return h;
+ }
+ bootstrap(nodes,certificates){
+  if(this.head()!==0)throw new Conflict(0,this.head());
+  if(!Array.isArray(nodes)||nodes.length<1||nodes.length>MAX_NODES||!Array.isArray(certificates)||certificates.length!==nodes.length)throw Error('invalid bootstrap');
+  const sorted=nodes.map(normalized).sort((a,b)=>cmp(a?.id,b?.id)),ids=sorted.map(n=>n.id),certs=new Map(),idSet=new Set(ids);
+  if(ids.some((id,i)=>!validId(id)||(i>0&&ids[i-1]===id)))throw Error('invalid node identity');
+  for(const c of certificates){shape(c,['id','certificate']);if(!idSet.has(c.id)||certs.has(c.id))throw Error('invalid certificate identity');certs.set(c.id,normalized(c.certificate));}
+  const objects=new Map();
+  const build=(lo,n)=>{
+   if(n===1){const leaf={kind:'leaf',node:sorted[lo],certificate:certs.get(ids[lo])};this.#leaf(leaf,ids[lo]);return this.#put(leaf,objects);}
+   const k=split(n);return this.#put({kind:'branch',count:n,left:build(lo,k),right:build(lo+k,n-k)},objects);
+  };
+  const topology=this.#put({kind:'topology',ids},objects),tree=build(0,ids.length);
+  const root=this.#put({kind:'manifest',policy:POLICY,count:ids.length,topology,tree},objects);
+  const checked=this.#replay(root,objects,undefined,{useReceipts:false});return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
+ }
+ #pinned(h){const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
+ pin(g=this.head()){
+  const row=this.#row(g);let checked;
+  if(this.#warm?.info.root===row.root){
+   // Verify root record; unchanged children are trusted immutable objects on the warm path.
+   // Audit/restart verifies every referenced object. Warm execution uses in-memory checked data.
+   this.#root(row.root);checked=this.#warm;this.#stats.warmPins++;
+   if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
+  }else{checked=this.#replay(row.root,undefined,row.snapshot);this.#persistCache(checked.receipts);}
+  this.#warm=checked;const pin=Object.freeze({generation:g,root:row.root,snapshot:row.snapshot});this.#pins.set(pin,checked);return pin;
+ }
+ exportManifest(pin){const p=this.#pinned(pin);return this.#manifest(this.#info(p.info.root));}
+ audit(g=this.head()){const row=this.#row(g),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});return {generation:g,root:checked.info.root,snapshot:checked.revision.snapshot.id};}
+ stage(base,edits){
+  const p=this.#pinned(base),info=p.info;
+  if(!Array.isArray(edits)||edits.length===0)throw Error('nonempty implementation edits required');
+  const replacements=new Map();
+  for(const input of edits){
+   shape(input,['id','implementation','certificate']);const e=normalized(input),i=info.index.get(e.id);
+   if(i===undefined||replacements.has(i))throw Error('unknown or duplicate edit');
+   const old=this.#lookup(info,i);replacements.set(i,{kind:'leaf',node:{...old.node,implementation:e.implementation},certificate:e.certificate});
+  }
+  const receipts=[];const {candidate}=p.project.stage(p.revision,[...replacements.values()].map(l=>({id:l.node.id,implementation:l.node.implementation})));
+  const required=new Set([...replacements.values()].map(l=>l.node.id).concat(p.project.pending(candidate).verify));
+  for(const id of required){const i=info.index.get(id),l=replacements.get(i)??this.#lookup(info,i);this.#checkProof(p.project,candidate,id,l.certificate,receipts);}
+  for(const id of p.project.pending(candidate).test)this.#checkTest(p.project,candidate,id,receipts);
+  const remaining=p.project.pending(candidate);if(remaining.verify.length||remaining.test.length)throw Error('publication evidence missing');
+  const objects=new Map(),indices=[...replacements.keys()].sort((a,b)=>a-b);
+  const update=(h,lo,n,changed)=>{
+   if(!changed.length)return h;
+   if(n===1){if(changed.length!==1||changed[0]!==lo)throw Error('invalid leaf update');return this.#put(replacements.get(lo),objects);}
+   const b=this.#branch(this.#read(h),n),k=split(n),left=changed.filter(i=>i<lo+k),right=changed.filter(i=>i>=lo+k);
+   return this.#put({kind:'branch',count:n,left:update(b.left,lo,k,left),right:update(b.right,lo+k,n-k,right)},objects);
+  };
+  const tree=update(info.record.tree,0,info.record.count,indices),record={...info.record,tree},root=this.#put(record,objects);
+  this.#stats.incrementalStages++;
+  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts});
+ }
+ run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
+ #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){
+  gen(base,true);const next=gen(base+1);let newObjects=0,newBytes=0;
+  this.#db.exec('BEGIN IMMEDIATE');
+  try{
+   const actual=this.head();if(actual!==base)throw new Conflict(base,actual);
+   const insert=this.#db.prepare('INSERT OR IGNORE INTO objects(digest,payload) VALUES(?,?)'),read=this.#db.prepare('SELECT payload FROM objects WHERE digest=?');
+   for(const [id,bytes] of objects){
+    if(sha(bytes)!==id)throw Error('invalid pending object digest');
+    if(insert.run(id,bytes).changes===1){newObjects++;newBytes+=bytes.length;}
+    else if(!Buffer.from(read.get(id).payload).equals(bytes))throw Error('Merkle object corruption '+id);
+   }
+   this.#root(root);this.#writeReceipts(receipts);
+   this.#db.prepare('INSERT INTO revisions(generation,root,snapshot,previous_generation,kind,source_generation) VALUES(?,?,?,?,?,?)').run(next,root,snapshot,base||null,kind,source);
+   if(this.#db.prepare('UPDATE head SET generation=? WHERE id=1 AND generation IS ?').run(next,base||null).changes!==1)throw Error('head compare-and-swap failed');
+   this.#beforeCommit?.();this.#db.exec('COMMIT');
+   this.#stats.newObjects+=newObjects;this.#stats.newBytes+=newBytes;
+   return Object.freeze({generation:next,root,snapshot,newObjects,newBytes});
+  }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
+ }
+ publish(candidate){
+  const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
+  const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
+  try{
+   let checked=c.cache.checked;
+   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate)};
+   if(checked.revision.snapshot.id!==c.snapshot)throw Error('local snapshot mismatch');
+   this.#warm=checked;
+  }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
+  return committed;
+ }
+ rollback(target,expectedGeneration){
+  gen(expectedGeneration);const row=this.#row(target),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});
+  const r=this.#commit(expectedGeneration,row.root,row.snapshot,'rollback',new Map(),target,checked.receipts);this.#warm=checked;return r;
+ }
+}

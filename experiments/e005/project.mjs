@@ -1,10 +1,12 @@
 // Trusted control-plane pilot. No external evidence ingestion or authentication.
+import {ReceiptAuthority,certificateDigest} from './receipts.mjs';
 import {IncrementalGraph} from '../e004/incremental.mjs';
 import {verifyCertificate,deriveCertificate,checkedInputs,execute,Rejected} from './proof.mjs';
 const ENV=Object.freeze({irSemantics:'affine-i32-v1',compiler:'concrete-interpreter-v1',target:'signed-i32',flags:[],verifier:'affine-checker-v1',policy:'proof-and-independent-tests-v1',testEnvironment:'concrete-interpreter-v1'});
 export class ProofProject{
- #graph;#ids;#deps;#proofs=new Set();#tests=new Set();#candidates=new WeakMap();#published=new WeakSet();#active=null;#generation=0;#bootstrap;
- constructor(nodes){
+ #graph;#ids;#deps;#proofs=new Set();#tests=new Set();#candidates=new WeakMap();#published=new WeakSet();#active=null;#generation=0;#bootstrap;#authority;
+ constructor(nodes,{receiptAuthority}={}){
+  if(receiptAuthority!==undefined&&!(receiptAuthority instanceof ReceiptAuthority))throw Error('trusted receipt authority required');this.#authority=receiptAuthority;
   this.#graph=new IncrementalGraph(nodes,ENV);this.#ids=nodes.map(n=>n.id).sort();
   this.#deps=new Map(nodes.map(n=>[n.id,n.dependencies.map(d=>{if(d.assumption!=='contract')throw Error('E005 only supports contract assumptions');return d.id;})]));
   this.#bootstrap=this.#candidate(this.#graph.initial,0,{verify:this.#ids,test:this.#ids});
@@ -31,7 +33,17 @@ export class ProofProject{
  derive(c,id){const s=this.#known(c);return deriveCertificate(this.#read(s,id),this.#dependencyFields(s,id));}
  verify(c,id,certificate){
   const s=this.#known(c),rec=this.#graph.inspect(s,id);
-  verifyCertificate(rec.fields,this.#dependencyFields(s,id),certificate);this.#proofs.add(rec.keys.verify);return {status:'verified',key:rec.keys.verify};
+  verifyCertificate(rec.fields,this.#dependencyFields(s,id),certificate);this.#proofs.add(rec.keys.verify);return {status:'verified',key:rec.keys.verify,...(this.#authority?{receipt:this.#authority.issue('verify',rec.keys.verify,certificateDigest(certificate))}:{})};
+ }
+ // Restore only authenticated local cache evidence for the actual current artifact key.
+ // Test receipts cannot bypass the conditional proof closure.
+ restoreEvidence(c,id,kind,receipt,certificate){
+  const s=this.#known(c);if(!this.#authority||!['verify','test'].includes(kind))return false;
+  const key=this.#graph.inspect(s,id).keys[kind];let witness='';
+  if(kind==='verify'){try{witness=certificateDigest(certificate);}catch{return false;}}
+  if(!this.#authority.matches(receipt,kind,key,witness))return false;
+  if(kind==='verify')this.#proofs.add(key);else{this.#requireProofs(c,s);this.#tests.add(key);}
+  return true;
  }
  pending(c){const s=this.#known(c),d=this.#candidates.get(c);return {verify:d.proofsReady?[]:d.verify.filter(id=>!this.#proofs.has(this.#graph.inspect(s,id).keys.verify)),test:d.test.filter(id=>!this.#tests.has(this.#graph.inspect(s,id).keys.test))};}
  // Differential audit oracle; deliberately not used by the hot path.
@@ -46,7 +58,7 @@ export class ProofProject{
    const actual=execute(k=>this.#read(s,k),id,t.args);
    if(actual!==t.expected)return {status:'failed',counterexample:{args:t.args,expected:t.expected,actual}};
   }
-  this.#tests.add(r.keys.test);return {status:'passed',cases:tests.length,key:r.keys.test};
+  this.#tests.add(r.keys.test);return {status:'passed',cases:tests.length,key:r.keys.test,...(this.#authority?{receipt:this.#authority.issue('test',r.keys.test)}:{})};
  }
  #activate(snapshot){const revision=Object.freeze({snapshot,generation:++this.#generation});this.#published.add(revision);this.#active=revision;return revision;}
  publish(c){
