@@ -67,6 +67,19 @@ function emitRelease(table){
  return cat([HEADER,types.section,sec(3,vec(table.entries.map(r=>uleb(types.index.get(r.node.interface.params))))),sec(7,vec(table.entries.map(r=>cat([str(r.node.id),bytes(0),uleb(r.index)])))),sec(10,vec(table.entries.map(r=>functionBody(r.node,'release',table,types))))]);
 }
 function compile(b){if(!WebAssembly.validate(b))throw Error('internal Wasm lowering invalid');return new WebAssembly.Module(b);}
+// Trusted gate for durable publication: check actual bytes, compile, instantiate,
+ // and run the independent acceptance examples against the executable.
+ // Existing bytes are checked rather than silently replaced on recovery.
+export function prepareExecutable(records,existing){
+ const l=layout(records),nodes=l.entries.map(r=>r.node),b=existing===undefined?emitRelease(l):Buffer.from(existing);
+ checkRelease(b,nodes);
+ const instance=new WebAssembly.Instance(compile(b));
+ for(const n of nodes)for(const t of n.tests){
+  const args=checkedInputs(n.interface,n.contract,t.args),actual=instance.exports[n.id](...args);
+  if(actual!==t.expected)throw Error('executable acceptance test failed: '+n.id);
+ }
+ return Buffer.from(b);
+}
 export class VerifiedWasmRuntime{
  #project;#table;#layoutId=null;#cache=new Map();#pins=new WeakMap();#free=[];#maxCacheEntries;#stats={developmentCompiles:0,developmentHits:0,releaseCompiles:0,translationChecks:0,slots:0,liveSlots:0,reusedRanges:0,cacheEvictions:0};
  constructor(project,{maxSlots=1000000,maxCacheEntries=8192}={}){
