@@ -1,0 +1,3 @@
+# Working on Anette
+
+Read docs/requirements.md, docs/architecture.md, research/plan.md and research/status.md first. Follow the first unfinished research priority. Treat performance targets and proposed technologies as hypotheses. Do not claim a result without executed evidence; distinguish local tests from CI and from estimates. Preserve existing independent acceptance tests and make any policy/contract changes explicit. Keep experiments reproducible, report raw data/environment and failures, document decisions and update status in each PR. Prefer minimal vertical slices over building unused infrastructure. Do not merge your own experiment PR without explicit authorization. Do not add a license without the owner's decision.
