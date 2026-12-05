@@ -2,6 +2,7 @@
 import {createHash} from 'node:crypto';
 import {ProofProject} from '../e005/project.mjs';
 import {checkedInputs} from '../e005/proof.mjs';
+import {checkDevelopment,checkRelease} from './translation.mjs';
 const HEADER=Buffer.from([0,97,115,109,1,0,0,0]),I32=0x7f;
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const bytes=(...xs)=>Buffer.from(xs);
@@ -66,18 +67,18 @@ function emitRelease(table){
 }
 function compile(b){if(!WebAssembly.validate(b))throw Error('internal Wasm lowering invalid');return new WebAssembly.Module(b);}
 export class VerifiedWasmRuntime{
- #project;#table;#layoutId=null;#cache=new Map();#pins=new WeakMap();#stats={developmentCompiles:0,developmentHits:0,releaseCompiles:0,slots:0};
+ #project;#table;#layoutId=null;#cache=new Map();#pins=new WeakMap();#stats={developmentCompiles:0,developmentHits:0,releaseCompiles:0,translationChecks:0,slots:0};
  constructor(project,{maxSlots=1000000}={}){
   if(!(project instanceof ProofProject))throw Error('trusted ProofProject required');this.#project=project;this.#table=new WebAssembly.Table({initial:0,maximum:maxSlots,element:'anyfunc'});
  }
  get stats(){return {...this.#stats};}
  #layout(revision){const l=layout(this.#project.exportVerified(revision));if(this.#layoutId!==null&&this.#layoutId!==l.identity)throw Error('executable topology changed');this.#layoutId=l.identity;return l;}
  development(revision){
-  const l=this.#layout(revision),compiled=[];
+  const l=this.#layout(revision),compiled=[],ordered=l.entries.map(r=>r.node);
   for(const r of l.entries){
    const key='dev-v1:'+l.identity+':'+r.codegenKey;
    let artifact=this.#cache.get(key);
-   if(!artifact){const b=emitLeaf(r.node,l),mod=compile(b),instance=new WebAssembly.Instance(mod,{host:{table:this.#table}});artifact={fn:instance.exports.run,digest:sha(b),size:b.length};this.#cache.set(key,artifact);this.#stats.developmentCompiles++;}
+   if(!artifact){const b=emitLeaf(r.node,l);checkDevelopment(b,r.node,ordered);this.#stats.translationChecks++;const mod=compile(b),instance=new WebAssembly.Instance(mod,{host:{table:this.#table}});artifact={fn:instance.exports.run,digest:sha(b),size:b.length,bytes:b};this.#cache.set(key,artifact);this.#stats.developmentCompiles++;}
    else this.#stats.developmentHits++;
    compiled.push(artifact);
   }
@@ -89,12 +90,13 @@ export class VerifiedWasmRuntime{
   this.#pins.set(pin,{l,compiled,base});return pin;
  }
  release(revision){
-  const l=this.#layout(revision),b=emitRelease(l),mod=compile(b),instance=new WebAssembly.Instance(mod);this.#stats.releaseCompiles++;
+  const l=this.#layout(revision),b=emitRelease(l);checkRelease(b,l.entries.map(r=>r.node));this.#stats.translationChecks++;const mod=compile(b),instance=new WebAssembly.Instance(mod);this.#stats.releaseCompiles++;
   const pin=Object.freeze({mode:'release',snapshot:revision.snapshot.id,digest:sha(b),size:b.length,components:l.entries.length});
   this.#pins.set(pin,{l,exports:instance.exports,bytes:b});return pin;
  }
  #known(pin){const p=this.#pins.get(pin);if(!p)throw Error('unknown executable pin');return p;}
  inspect(pin,id){const p=this.#known(pin),r=p.l.map.get(id);if(!r)throw Error('unknown component');return pin.mode==='development'?{slot:p.base+r.index,digest:p.compiled[r.index].digest,size:p.compiled[r.index].size}:{digest:pin.digest,index:r.index};}
+ developmentArtifact(pin,id){const p=this.#known(pin),r=p.l.map.get(id);if(pin.mode!=='development'||!r)throw Error('development artifact required');return Buffer.from(p.compiled[r.index].bytes);}
  artifact(pin){const p=this.#known(pin);if(pin.mode!=='release')throw Error('release artifact required');return Buffer.from(p.bytes);}
  run(pin,id,args){
   const p=this.#known(pin),r=p.l.map.get(id);if(!r)throw Error('unknown component');
