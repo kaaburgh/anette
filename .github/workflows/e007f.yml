@@ -33,6 +33,8 @@ jobs:
           node experiments/e007f/rust-wasm-bench.mjs results/rust-simd.wasm rust-wasm-simd > results/rust-wasm-simd.jsonl
           echo "Native LLVM IR vector loop labels:"; grep -c 'vector.body' results/native.ll || true
           echo "Wasm SIMD LLVM IR vector loop labels:"; grep -c 'vector.body' results/wasm-simd.ll || true
+          node experiments/e007f/simd-bench.mjs > results/direct-simd.jsonl
+          python3 -c 'import json,statistics; rows=list(map(json.loads,open("results/direct-simd.jsonl"))); [print("direct-SIMD",r["engine"],r["task"],r["n"],statistics.median(r["raw"]),"ns/element") for r in rows]'
           python3 experiments/e007f/compare.py results/wasm.jsonl results/rust.jsonl results/rust-tuned.jsonl results/rust-wasm-scalar.jsonl results/rust-wasm-simd.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
