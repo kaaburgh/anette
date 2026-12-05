@@ -1,0 +1,104 @@
+// Deterministic lowering of E005's restricted affine SSA IR. No arbitrary Wasm input.
+import {createHash} from 'node:crypto';
+import {ProofProject} from '../e005/project.mjs';
+import {checkedInputs} from '../e005/proof.mjs';
+const HEADER=Buffer.from([0,97,115,109,1,0,0,0]),I32=0x7f;
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const bytes=(...xs)=>Buffer.from(xs);
+function uleb(n){if(!Number.isSafeInteger(n)||n<0||n>0xffffffff)throw Error('invalid u32');const out=[];do{const b=n%128;n=Math.floor(n/128);out.push(b|(n?128:0));}while(n);return Buffer.from(out);}
+function sleb(n){if(!Number.isInteger(n)||n< -2147483648||n>2147483647)throw Error('invalid i32');const out=[];for(;;){const b=n&127;n>>=7;const done=(n===0&&!(b&64))||(n===-1&&!!(b&64));out.push(b|(done?0:128));if(done)return Buffer.from(out);}}
+const cat=a=>Buffer.concat(a);
+const vec=a=>cat([uleb(a.length),...a]);
+const sec=(i,b)=>cat([bytes(i),uleb(b.length),b]);
+const str=s=>{const b=Buffer.from(s,'utf8');return cat([uleb(b.length),b]);};
+const get=i=>cat([bytes(0x20),uleb(i)]),set=i=>cat([bytes(0x21),uleb(i)]),constant=x=>cat([bytes(0x41),sleb(x)]);
+const type=n=>cat([bytes(0x60),uleb(n),Buffer.alloc(n,I32),bytes(1,I32)]);
+function layout(records){
+ const entries=records.map((r,index)=>({...r,index})),map=new Map(entries.map(r=>[r.node.id,r]));
+ if(map.size!==entries.length||entries.length===0)throw Error('invalid layout');
+ // Cost/depth computed from actual calls, independent of certificate assumptions.
+ const done=new Map(),active=new Set();
+ function measure(id){
+  if(done.has(id))return done.get(id);
+  if(active.has(id))throw Error('cyclic executable graph');
+  if(active.size>=128)throw Error('executable depth budget');
+  const r=map.get(id);if(!r)throw Error('missing executable callee');active.add(id);let cost=1+r.node.implementation.ops.length,depth=1;
+  for(const op of r.node.implementation.ops)if(op.op==='call'){const d=measure(op.callee);cost+=d.cost;depth=Math.max(depth,1+d.depth);if(cost>100000||depth>128)throw Error('executable resource budget');}
+  active.delete(id);const d={cost,depth};done.set(id,d);return d;
+ }
+ for(const r of entries)measure(r.node.id);
+ return {entries,map,identity:sha(Buffer.from(JSON.stringify(entries.map(r=>r.node.id))))};
+}
+function typeTable(arities){
+ const a=[...new Set(arities)].sort((a,b)=>a-b),index=new Map(a.map((x,i)=>[x,i]));return {section:sec(1,vec(a.map(type))),index};
+}
+function functionBody(node,mode,table,types){
+ const dev=mode==='development',extra=dev?1:0,n=node.interface.params,ops=node.implementation.ops,code=[];
+ const reg=i=>get(i+extra);
+ for(let j=0;j<ops.length;j++){
+  const op=ops[j];switch(op.op){
+   case 'const':code.push(constant(op.value));break;
+   case 'add':case 'sub':code.push(reg(op.args[0]),reg(op.args[1]),bytes(op.op==='add'?0x6a:0x6b));break;
+   case 'scale':code.push(reg(op.arg),constant(op.factor),bytes(0x6c));break;
+   case 'call':{
+    const callee=table.map.get(op.callee);if(!callee||op.args.length!==callee.node.interface.params)throw Error('invalid call');
+    if(dev){
+     code.push(get(0),...op.args.map(reg),get(0),constant(callee.index),bytes(0x6a),bytes(0x11),uleb(types.index.get(callee.node.interface.params+1)),bytes(0));
+    }else code.push(...op.args.map(reg),bytes(0x10),uleb(callee.index));
+    break;
+   }
+   default:throw Error('unsupported verified op '+op.op);
+  }
+  code.push(set(n+extra+j));
+ }
+ code.push(reg(node.implementation.result),bytes(0x0b));
+ const localDecl=ops.length?cat([bytes(1),uleb(ops.length),bytes(I32)]):bytes(0);
+ const body=cat([localDecl,...code]);return cat([uleb(body.length),body]);
+}
+function emitLeaf(node,table){
+ const arities=[node.interface.params+1,...node.implementation.ops.filter(o=>o.op==='call').map(o=>table.map.get(o.callee).node.interface.params+1)],types=typeTable(arities);
+ const importTable=cat([str('host'),str('table'),bytes(1,0x70,0),uleb(0)]);
+ return cat([HEADER,types.section,sec(2,vec([importTable])),sec(3,vec([uleb(types.index.get(node.interface.params+1))])),sec(7,vec([cat([str('run'),bytes(0),uleb(0)])])),sec(10,vec([functionBody(node,'development',table,types)]))]);
+}
+function emitRelease(table){
+ const types=typeTable(table.entries.map(r=>r.node.interface.params));
+ return cat([HEADER,types.section,sec(3,vec(table.entries.map(r=>uleb(types.index.get(r.node.interface.params))))),sec(7,vec(table.entries.map(r=>cat([str(r.node.id),bytes(0),uleb(r.index)])))),sec(10,vec(table.entries.map(r=>functionBody(r.node,'release',table,types))))]);
+}
+function compile(b){if(!WebAssembly.validate(b))throw Error('internal Wasm lowering invalid');return new WebAssembly.Module(b);}
+export class VerifiedWasmRuntime{
+ #project;#table;#layoutId=null;#cache=new Map();#pins=new WeakMap();#stats={developmentCompiles:0,developmentHits:0,releaseCompiles:0,slots:0};
+ constructor(project,{maxSlots=1000000}={}){
+  if(!(project instanceof ProofProject))throw Error('trusted ProofProject required');this.#project=project;this.#table=new WebAssembly.Table({initial:0,maximum:maxSlots,element:'anyfunc'});
+ }
+ get stats(){return {...this.#stats};}
+ #layout(revision){const l=layout(this.#project.exportVerified(revision));if(this.#layoutId!==null&&this.#layoutId!==l.identity)throw Error('executable topology changed');this.#layoutId=l.identity;return l;}
+ development(revision){
+  const l=this.#layout(revision),compiled=[];
+  for(const r of l.entries){
+   const key='dev-v1:'+l.identity+':'+r.codegenKey;
+   let artifact=this.#cache.get(key);
+   if(!artifact){const b=emitLeaf(r.node,l),mod=compile(b),instance=new WebAssembly.Instance(mod,{host:{table:this.#table}});artifact={fn:instance.exports.run,digest:sha(b),size:b.length};this.#cache.set(key,artifact);this.#stats.developmentCompiles++;}
+   else this.#stats.developmentHits++;
+   compiled.push(artifact);
+  }
+  // Old slot ranges are immutable. Never rewrite a slot referenced by an old pin.
+  const base=this.#table.grow(compiled.length);
+  for(let i=0;i<compiled.length;i++)this.#table.set(base+i,compiled[i].fn);
+  this.#stats.slots=this.#table.length;
+  const pin=Object.freeze({mode:'development',snapshot:revision.snapshot.id,base,components:compiled.length});
+  this.#pins.set(pin,{l,compiled,base});return pin;
+ }
+ release(revision){
+  const l=this.#layout(revision),b=emitRelease(l),mod=compile(b),instance=new WebAssembly.Instance(mod);this.#stats.releaseCompiles++;
+  const pin=Object.freeze({mode:'release',snapshot:revision.snapshot.id,digest:sha(b),size:b.length,components:l.entries.length});
+  this.#pins.set(pin,{l,exports:instance.exports,bytes:b});return pin;
+ }
+ #known(pin){const p=this.#pins.get(pin);if(!p)throw Error('unknown executable pin');return p;}
+ inspect(pin,id){const p=this.#known(pin),r=p.l.map.get(id);if(!r)throw Error('unknown component');return pin.mode==='development'?{slot:p.base+r.index,digest:p.compiled[r.index].digest,size:p.compiled[r.index].size}:{digest:pin.digest,index:r.index};}
+ artifact(pin){const p=this.#known(pin);if(pin.mode!=='release')throw Error('release artifact required');return Buffer.from(p.bytes);}
+ run(pin,id,args){
+  const p=this.#known(pin),r=p.l.map.get(id);if(!r)throw Error('unknown component');
+  const xs=checkedInputs(r.node.interface,r.node.contract,args);
+  return pin.mode==='development'?p.compiled[r.index].fn(p.base,...xs):p.exports[id](...xs);
+ }
+}

@@ -1,0 +1,3 @@
+# E007a progress (2026-12-05)
+
+Stacked on E006 PR #6 after durable/merge/warm replay experiments. E007a adds actual deterministic Wasm lowering of E005 verified affine programs, cached per-component modules and pinned guest table dispatch vs full direct-call release artifact. ProofProject adapter exports only genuinely published verified revisions. Tests and benchmark submitted to CI. No formal lowering proof, real model trials, general language, state/effects, production backend selection or slot reclamation. Next: inspect evidence, quantify warm executable preparation, then strengthen translation validation and optimize physical grouping.
