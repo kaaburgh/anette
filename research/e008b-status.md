@@ -1,0 +1,5 @@
+# E008b progress
+
+Implemented atomic multi-cell state, exact symbolic linear invariant preservation, shared old-state vector and ordered idempotency ledger. Schema v11, fixed state policy. Tests and benchmark pending. Next: effect request/result boundary and explicit external-effect durability semantics, or concurrency/lifetime isolation. Real LLM trials remain blocked by missing endpoint.
+## Evidence
+[CI 47510534595](https://github.com/kaaburgh/anette/actions/runs/47510534595), tested commit ebb50fa443189cf9e6f39ad27a7946aa4d5704bb: 161/161 cumulative tests passed, including 12 multi-state groups. Intel Xeon Platinum 8370C; 100 measured invocations after 10 warmups; median 0.449/0.393/0.191 ms at 100/1k/10k components, retries 0.065/0.051/0.037 ms. Timings are local SQLite synchronous durable transactions, not external distributed effects. Decreasing medians are not evidence of speedup as project grows. Each sample updates two cells with one shared old-state vector; only bounded fixed state policies. Next: explicit durable outbox and effect delivery boundary, with stable idempotency key and honest failure semantics.
