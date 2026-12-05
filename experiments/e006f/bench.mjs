@@ -1,4 +1,4 @@
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {MerkleProject} from './merkle-project.mjs';import {fixture,edit,id} from '../e006/fixtures.mjs';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {MerkleProject} from '../e006d/merkle-project.mjs';import {fixture,edit,id} from '../e006/fixtures.mjs';
 function summary(a){const s=[...a].sort((a,b)=>a-b);return Object.fromEntries([.5,.95,.99].map(q=>['p'+q*100,s[Math.ceil(s.length*q)-1]]));}
 for(const n of [100,1000,10000])for(const mode of ['ungated','gated']){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'anette-merkle-bench-'));let p;
