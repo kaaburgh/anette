@@ -1,0 +1,3 @@
+import fs from 'node:fs';import {parseArgs} from 'node:util';import {MerkleProject} from '../e006d/merkle-project.mjs';import {fixture} from '../e006/fixtures.mjs';
+const {values}=parseArgs({options:{root:{type:'string'},components:{type:'string',default:'100'}}});const n=Number(values.components);if(!values.root||!Number.isInteger(n)||n<2||n>10000)throw Error('required --root (new directory), --components 2..10000');
+fs.mkdirSync(values.root,{mode:0o700});const p=new MerkleProject(values.root);try{const f=fixture(n);console.log(JSON.stringify(p.publish(p.bootstrap(f.nodes,f.certificates))));}finally{p.close();}

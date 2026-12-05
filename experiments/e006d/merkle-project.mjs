@@ -161,7 +161,7 @@ export class MerkleProject{
    if(i===undefined||replacements.has(i))throw Error('unknown or duplicate edit');
    const old=this.#lookup(info,i);replacements.set(i,{kind:'leaf',node:{...old.node,implementation:e.implementation},certificate:e.certificate});
   }
-  const receipts=[];const {candidate}=p.project.stage(p.revision,[...replacements.values()].map(l=>({id:l.node.id,implementation:l.node.implementation})));
+  const receipts=[];const {candidate,impact,stats}=p.project.stage(p.revision,[...replacements.values()].map(l=>({id:l.node.id,implementation:l.node.implementation})));
   const required=new Set([...replacements.values()].map(l=>l.node.id).concat(p.project.pending(candidate).verify));
   for(const id of required){const i=info.index.get(id),l=replacements.get(i)??this.#lookup(info,i);this.#checkProof(p.project,candidate,id,l.certificate,receipts);}
   for(const id of p.project.pending(candidate).test)this.#checkTest(p.project,candidate,id,receipts);
@@ -175,8 +175,17 @@ export class MerkleProject{
   };
   const tree=update(info.record.tree,0,info.record.count,indices),record={...info.record,tree},root=this.#put(record,objects);
   this.#stats.incrementalStages++;
-  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts});
+  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats});
  }
+ inspect(pin,id){const p=this.#pinned(pin);return p.project.inspectPublished(p.revision,id);}
+ listSymbols(pin,prefix='',limit=100,after=''){
+  const p=this.#pinned(pin),ids=p.info.ids;
+  if(typeof prefix!=='string'||typeof after!=='string'||prefix.length>128||after.length>128||!Number.isInteger(limit)||limit<1||limit>100)throw Error('invalid search options');
+  let lo=0,hi=ids.length;while(lo<hi){const mid=(lo+hi)>>1;if(ids[mid]<prefix||ids[mid]<=after)lo=mid+1;else hi=mid;}
+  const values=[];for(let i=lo;i<ids.length&&values.length<limit+1&&ids[i].startsWith(prefix);i++)values.push(ids[i]);
+  return {ids:values.slice(0,limit),next:values.length>limit?values[limit-1]:null};
+ }
+ proposalDetails(candidate){const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats});}
  run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){
   gen(base,true);const next=gen(base+1);let newObjects=0,newBytes=0;
