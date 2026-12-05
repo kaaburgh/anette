@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
+import {BACKEND,prepareComponents,runComponent,binaryDigest} from '../e006g/components.mjs';
 import {prepareExecutable} from '../e007/wasm.mjs';
 import {Conflict} from '../e006/durable.mjs';
 
@@ -25,10 +26,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
  constructor(root,{beforeCommit,beforeExecutable,receiptKey,receiptEpoch,executable=false}={}){
-  if(typeof executable!=='boolean')throw Error('invalid executable policy');this.#executable=executable;this.#policy=POLICY+(executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=executable?2:1;
+  if(![false,true,'components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#components=executable==='components';this.#policy=POLICY+(this.#components?'+'+BACKEND:this.#executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=this.#components?3:this.#executable?2:1;
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -39,7 +40,7 @@ export class MerkleProject{
     if(v===0){
      if(this.#db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)throw Error('unknown existing database');
      this.#db.exec("CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE objects (digest TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE revisions (generation INTEGER PRIMARY KEY CHECK(generation>0), root TEXT NOT NULL REFERENCES objects(digest), snapshot TEXT NOT NULL, previous_generation INTEGER REFERENCES revisions(generation), kind TEXT NOT NULL CHECK(kind IN ('bootstrap','publish','rollback')), source_generation INTEGER REFERENCES revisions(generation)); CREATE TABLE head (id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER REFERENCES revisions(generation)); INSERT INTO head VALUES(1,NULL); PRAGMA user_version=1;");
-     if(schema===2)this.#db.exec('PRAGMA user_version=2;');this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(this.#policy);
+     if(schema!==1)this.#db.exec('PRAGMA user_version='+schema+';');this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(this.#policy);
     }else if(v!==schema||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==this.#policy)throw Error('unsupported merkle policy/version');
     this.#db.exec('CREATE TABLE IF NOT EXISTS evidence (scope TEXT NOT NULL,kind TEXT NOT NULL,artifact TEXT NOT NULL,witness TEXT NOT NULL,mac TEXT NOT NULL,PRIMARY KEY(scope,kind,artifact,witness));');
     this.#db.exec('COMMIT');syncDir(dir);
@@ -82,7 +83,7 @@ export class MerkleProject{
   return {root,record,ids:t.ids,index:new Map(t.ids.map((id,i)=>[id,i]))};
  }
  #leaf(value,id){
-  shape(value,['kind','node','certificate']);if(value.kind!=='leaf')throw Error('expected leaf');
+  shape(value,['kind','node','certificate',...(this.#components?['artifact']:[])]);if(this.#components&&!digest(value.artifact))throw Error('invalid component artifact reference');if(value.kind!=='leaf')throw Error('expected leaf');
   shape(value.node,['id','interface','contract','implementation','tests','dependencies']);
   if(value.node.id!==id)throw Error('leaf identity mismatch');return value;
  }
@@ -93,13 +94,13 @@ export class MerkleProject{
   if(lo!==index)throw Error('leaf index mismatch');return this.#leaf(this.#read(h,pending),info.ids[index]);
  }
  #manifest(info,pending){
-  const nodes=[],certificates=[];
+  const nodes=[],certificates=[],artifacts=new Map();
   const walk=(h,lo,n)=>{
    const v=this.#read(h,pending);
-   if(n===1){const l=this.#leaf(v,info.ids[lo]);nodes.push(l.node);certificates.push({id:l.node.id,certificate:l.certificate});return;}
+   if(n===1){const l=this.#leaf(v,info.ids[lo]);nodes.push(l.node);certificates.push({id:l.node.id,certificate:l.certificate});if(this.#components)artifacts.set(l.node.id,l.artifact);return;}
    const b=this.#branch(v,n),k=split(n);walk(b.left,lo,k);walk(b.right,lo+k,n-k);
   };
-  walk(info.record.tree,0,info.record.count);return {nodes,certificates};
+  walk(info.record.tree,0,info.record.count);return {nodes,certificates,...(this.#components?{artifacts}:{})};
  }
  #lookupReceipt(project,c,id,kind,certificate){
   if(!this.#authority)return false;
@@ -132,10 +133,17 @@ export class MerkleProject{
   for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
   const revision=project.publish(c);return {project,revision,receipts};
  }
+ #componentObject(ref,key,pending){
+  const o=this.#read(ref,pending);shape(o,['kind','backend','codegenKey','bytes','binaryDigest']);
+  if(o.kind!=='component-executable'||o.backend!==BACKEND||o.codegenKey!==key||typeof o.bytes!=='string')throw Error('component artifact key mismatch');
+  const bytes=Buffer.from(o.bytes,'base64');if(bytes.toString('base64')!==o.bytes||binaryDigest(bytes)!==o.binaryDigest)throw Error('component artifact corruption');return bytes;
+ }
+ #putComponent(key,bytes,objects){return this.#put({kind:'component-executable',backend:BACKEND,codegenKey:key,bytes:Buffer.from(bytes).toString('base64'),binaryDigest:binaryDigest(bytes)},objects);}
  #replay(root,pending,expected,{useReceipts=true}={}){
-  this.#stats.replays++;const info=this.#info(root,pending),checked=this.#verifyManifest(this.#manifest(info,pending),useReceipts);
+  this.#stats.replays++;const info=this.#info(root,pending),manifest=this.#manifest(info,pending),checked=this.#verifyManifest(manifest,useReceipts);
   if(expected!==undefined&&checked.revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
   if(this.#executable){this.#beforeExecutable?.();prepareExecutable(checked.project.exportVerified(checked.revision),this.#artifact(info.record,pending));}
+  if(this.#components){this.#beforeExecutable?.();checked.runtime=prepareComponents({ids:info.ids,index:info.index,read:id=>checked.project.inspectPublished(checked.revision,id),load:(id,key)=>{const ref=manifest.artifacts.get(id);return {ref,bytes:this.#componentObject(ref,key,pending)};}}).tree;}
   return {info,...checked};
  }
  #seal(base,root,snapshot,kind,objects,cache){
@@ -148,14 +156,16 @@ export class MerkleProject{
   if(ids.some((id,i)=>!validId(id)||(i>0&&ids[i-1]===id)))throw Error('invalid node identity');
   for(const c of certificates){shape(c,['id','certificate']);if(!idSet.has(c.id)||certs.has(c.id))throw Error('invalid certificate identity');certs.set(c.id,normalized(c.certificate));}
   const objects=new Map();
+  this.#stats.replays++;
+  const checked=this.#verifyManifest({nodes:sorted,certificates:ids.map(id=>({id,certificate:certs.get(id)}))},false);
+  let componentArtifacts;
+  if(this.#components){this.#beforeExecutable?.();const result=prepareComponents({ids,index:new Map(ids.map((id,i)=>[id,i])),read:id=>checked.project.inspectPublished(checked.revision,id),put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});checked.runtime=result.tree;componentArtifacts=result.artifacts;}
   const build=(lo,n)=>{
-   if(n===1){const leaf={kind:'leaf',node:sorted[lo],certificate:certs.get(ids[lo])};this.#leaf(leaf,ids[lo]);return this.#put(leaf,objects);}
+   if(n===1){const leaf={kind:'leaf',node:sorted[lo],certificate:certs.get(ids[lo]),...(this.#components?{artifact:componentArtifacts.get(ids[lo])}:{})};this.#leaf(leaf,ids[lo]);return this.#put(leaf,objects);}
    const k=split(n);return this.#put({kind:'branch',count:n,left:build(lo,k),right:build(lo+k,n-k)},objects);
   };
   const topology=this.#put({kind:'topology',ids},objects),tree=build(0,ids.length);
   const record={kind:'manifest',policy:this.#policy,count:ids.length,topology,tree};
-  this.#stats.replays++;
-  const checked=this.#verifyManifest(this.#manifest({record,ids},objects),false);
   if(this.#executable)record.executable=this.#prepareArtifact(checked.project.exportVerified(checked.revision),objects);
   const root=this.#put(record,objects);checked.info=this.#info(root,objects);
   return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
@@ -180,14 +190,23 @@ export class MerkleProject{
   for(const input of edits){
    shape(input,['id','implementation','certificate']);const e=normalized(input),i=info.index.get(e.id);
    if(i===undefined||replacements.has(i))throw Error('unknown or duplicate edit');
-   const old=this.#lookup(info,i);replacements.set(i,{kind:'leaf',node:{...old.node,implementation:e.implementation},certificate:e.certificate});
+   const old=this.#lookup(info,i);replacements.set(i,{kind:'leaf',node:{...old.node,implementation:e.implementation},certificate:e.certificate,...(this.#components?{artifact:old.artifact}:{})});
   }
   const receipts=[];const {candidate,impact,stats}=p.project.stage(p.revision,[...replacements.values()].map(l=>({id:l.node.id,implementation:l.node.implementation})));
   const required=new Set([...replacements.values()].map(l=>l.node.id).concat(p.project.pending(candidate).verify));
   for(const id of required){const i=info.index.get(id),l=replacements.get(i)??this.#lookup(info,i);this.#checkProof(p.project,candidate,id,l.certificate,receipts);}
   for(const id of p.project.pending(candidate).test)this.#checkTest(p.project,candidate,id,receipts);
   const remaining=p.project.pending(candidate);if(remaining.verify.length||remaining.test.length)throw Error('publication evidence missing');
-  const objects=new Map(),indices=[...replacements.keys()].sort((a,b)=>a-b);
+  const objects=new Map();let runtime,executableStats;
+  if(this.#components){
+   this.#beforeExecutable?.();
+   const result=prepareComponents({ids:info.ids,index:info.index,read:id=>p.project.inspectCandidate(candidate,id),base:p.runtime,affected:impact.test,put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});
+   runtime=result.tree;executableStats=result.stats;
+   // Fixed interfaces/topology: any codegen change must be an edited leaf.
+   for(const [id,ref] of result.artifacts){const i=info.index.get(id);if(!replacements.has(i))throw Error('unexpected nonlocal codegen change');replacements.get(i).artifact=ref;}
+   for(const id of impact.codegen)if(!result.artifacts.has(id))throw Error('missing executable codegen change');
+  }
+  const indices=[...replacements.keys()].sort((a,b)=>a-b);
   const update=(h,lo,n,changed)=>{
    if(!changed.length)return h;
    if(n===1){if(changed.length!==1||changed[0]!==lo)throw Error('invalid leaf update');return this.#put(replacements.get(lo),objects);}
@@ -198,7 +217,7 @@ export class MerkleProject{
   if(this.#executable)record.executable=this.#prepareArtifact(p.project.exportReadyCandidate(candidate),objects);
   const root=this.#put(record,objects);
   this.#stats.incrementalStages++;
-  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats});
+  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats,runtime,executableStats});
  }
  inspect(pin,id){const p=this.#pinned(pin);return p.project.inspectPublished(p.revision,id);}
  listSymbols(pin,prefix='',limit=100,after=''){
@@ -208,9 +227,11 @@ export class MerkleProject{
   const values=[];for(let i=lo;i<ids.length&&values.length<limit+1&&ids[i].startsWith(prefix);i++)values.push(ids[i]);
   return {ids:values.slice(0,limit),next:values.length>limit?values[limit-1]:null};
  }
- proposalDetails(candidate){const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats});}
+ proposalDetails(candidate){const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats,...(this.#components?{executable:c.cache.executableStats}:{})});}
  executableArtifact(pin){const p=this.#pinned(pin);return this.#artifact(p.info.record);}
- run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
+ componentArtifact(pin,id){const p=this.#pinned(pin);if(!this.#components)throw Error('component policy required');const i=p.info.index.get(id);if(i===undefined)throw Error('unknown component');const l=this.#lookup(p.info,i),key=p.project.inspectPublished(p.revision,id).keys.codegen;return {ref:l.artifact,bytes:this.#componentObject(l.artifact,key)};}
+ runInterpreter(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
+ run(pin,id,args){const p=this.#pinned(pin);return this.#components?runComponent(p.runtime,p.info.index,p.info.ids.length,id,args):p.project.run(p.revision,id,args);}
  #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){
   gen(base,true);const next=gen(base+1);let newObjects=0,newBytes=0;
   this.#db.exec('BEGIN IMMEDIATE');
@@ -235,7 +256,7 @@ export class MerkleProject{
   const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
    let checked=c.cache.checked;
-   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate)};
+   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate),runtime:c.cache.runtime};
    if(checked.revision.snapshot.id!==c.snapshot)throw Error('local snapshot mismatch');
    this.#warm=checked;
   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
