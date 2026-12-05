@@ -30,3 +30,7 @@ The CI workflow checks out the two pinned upstream repositories in disposable ru
 ## Preflight result (2026-12-05)
 
 [CI 47534090571](https://github.com/kaaburgh/anette/actions/runs/47534090571) passed both jobs: 10 Rust and 10 TypeScript tasks. The first run exposed an insufficient negative control for r05 (the mutated comparator still rejected 0.8.0 for another reason); adding 0.8.13 distinguishes it. Raw JSONL, environment, dependency metadata and locks are preserved in `results/preflight-{rust,typescript}-47534090571.tar.gz`. They are setup/fixture evidence, not agent-loop observations. The existing harness and isolated acceptance procedure must be selected before real trials; these public fixtures cannot establish uncontaminated generalization.
+
+## Minimum planned sample and blocking inputs
+
+E000: 20 tasks × 3 repetitions × 2 model families = 120 agent runs. E003b: 15 tasks × 4 representations × 3 repetitions × 2 families = 360 candidate trials; with two repairs, up to 1,080 model calls. Neither quantity is a spending limit: pre-register each model's per-call and cumulative token/cost ceiling, harness, repair limit and wall-time cap. Use a secret per-experiment holdout seed for E003b, never the public smoke seed. Final model selection and threshold confirmation remain owner decisions under PR #17. Do not run these plans using the tiny CPU smoke model as gate evidence.
