@@ -1,0 +1,5 @@
+import path from 'node:path';import {MerkleProject} from '../e006d/merkle-project.mjs';import {req} from './fixture.mjs';import {deliver} from './sink.mjs';
+const [r,mode]=process.argv.slice(2),p=new MerkleProject(r,{executable:'transactional-outbox-components',effectClock:()=>1000,beforeStateCommit:mode==='state-inside'?()=>process.kill(process.pid,'SIGKILL'):undefined}),pin=p.pin();
+if(mode==='compete'){const s=p.effectSession(pin,{deliver:['movement']});process.send({kind:'ready'});process.once('message',()=>{const item=s.claim({leaseMs:100});process.send({kind:'result',item},()=>{p.close();process.disconnect();});});}
+else if(mode==='deliver-crash'){const item=p.effectSession(pin,{deliver:['movement']}).claim({leaseMs:100});if(!item)throw Error('missing effect');deliver(path.join(r,'sink.sqlite'),item);process.kill(process.pid,'SIGKILL');}
+else{p.stateSession(pin,{read:[],invoke:['move']}).invoke(pin,req('a',[0,0]));if(mode==='state-after')process.kill(process.pid,'SIGKILL');throw Error('expected crash');}
