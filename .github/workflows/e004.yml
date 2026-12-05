@@ -1,0 +1,16 @@
+name: E004
+on:
+  pull_request:
+    paths: ['experiments/e004/**', '.github/workflows/e004.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/graph.test.mjs
