@@ -14,3 +14,11 @@ Reproduce:
     python3 experiments/e007f/compare.py wasm.jsonl rust.jsonl
 
 Next: control-flow/memory contract model, bounded writable slices with ownership/disjointness, multi-kernel composition, stronger guest-only measurement and fair optimized Wasm baseline. Do not select syntax or infer LLM efficiency.
+
+## E007g: disjoint writable output slices
+
+A map/filter program has typed keep and value expressions (no accumulator). Input and output have disjoint fixed regions in private 8-page memory. Output count is bounded by the number of input elements already processed, so each store writes only within the output capacity. The independent binary checker verifies the exact guard, load, store address/offset, conditional store and output-count increment. Host wrapper copies input and returns only a copied initialized output prefix. It is not a general borrow checker, zero-copy pipeline, mutable shared memory or effect system. Composition with a verified reduction uses copying between instances. Five new test groups cover full-capacity output, input preservation, stable order, stale output hiding and engine-valid maliciously altered store offsets/counts.
+
+## E007h: distinguish scalar lowering from Wasm target limitations
+
+Same Rust kernel source now used for native and Rust-to-Wasm controls. Native default CPU and target-cpu=native, Wasm with explicit -simd128 and +simd128; all optimized with -O. Baseline Rust Wasm uses one private static input array (trusted fixture with unsafe raw slice construction), not verified Anette code. Runner checks memory range, no imports, independent oracle boundary cases and identical timed checksums. Compare same sample sizes and resident data; Rust Wasm match dispatch adds a small boundary overhead, so large arrays are most informative. LLVM IR stored to inspect vectorization evidence. This is a comparator, not a proposed slow compiler on the development hot path. CI pending.
