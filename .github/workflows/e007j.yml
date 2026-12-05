@@ -26,6 +26,12 @@ jobs:
           cat results/shared.jsonl
           node experiments/e007j/rewrite-bench.mjs > results/rewrites.jsonl
           cat results/rewrites.jsonl
+          rustc --edition=2021 -O experiments/e007j/native-flow.rs -o /tmp/anette-native-flow
+          /tmp/anette-native-flow native > results/native-flow.jsonl
+          rustc --edition=2021 -O -C target-cpu=native experiments/e007j/native-flow.rs -o /tmp/anette-native-flow-tuned
+          /tmp/anette-native-flow-tuned tuned > results/native-flow-tuned.jsonl
+          node experiments/e007j/native-flow-bench.mjs > results/anette-flow.jsonl
+          python3 experiments/e007j/compare-flow.py results/anette-flow.jsonl results/native-flow.jsonl results/native-flow-tuned.jsonl
           python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for l in open("results/typed.jsonl") if l.strip()]'
       - uses: actions/upload-artifact@v4
         if: always()
