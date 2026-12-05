@@ -4,6 +4,7 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
+import {Rejected} from '../e005/proof.mjs';
 import {ProofProject} from '../e005/project.mjs';
 import {OUTBOX_POLICY,validateOutboxPolicy,createOutboxSchema,enqueueEffects,auditOutbox,EffectSession} from '../e008c/outbox.mjs';
 import {MULTI_POLICY,validateMultiPolicy,createMultiSchema,initializeMulti,readMulti,auditMulti,MultiSession} from '../e008b/multi.mjs';
@@ -33,10 +34,14 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#state;#multi;#outbox;#effectClock;#beforeStateCommit;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#state;#multi;#outbox;#effectClock;#beforeStateCommit;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();#completed=new WeakMap();#closed=false;#maxPins;#maxCandidates;#maxEvidenceEntries;
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
- constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,beforeStateCommit,effectClock,receiptKey,receiptEpoch,executable=false}={}){
+ constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,beforeStateCommit,effectClock,receiptKey,receiptEpoch,maxPins,maxCandidates,maxEvidenceEntries,executable=false}={}){
   if(![false,true,'components','typed-components','typed-shared-components','typed-optimized-components','transactional-components','transactional-multi-components','transactional-outbox-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#outbox=executable==='transactional-outbox-components';this.#effectClock=effectClock;this.#multi=executable==='transactional-multi-components'||this.#outbox;this.#state=executable==='transactional-components'||this.#multi;this.#beforeStateCommit=beforeStateCommit;this.#optimized=executable==='typed-optimized-components'||this.#state;this.#shared=executable==='typed-shared-components'||this.#optimized;this.#beforeOptimize=beforeOptimize;this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'')+(this.#optimized?'+'+FUSED_BACKEND:'')+(this.#state?'+'+(this.#outbox?OUTBOX_POLICY:this.#multi?MULTI_POLICY:STATE_POLICY):'');this.#beforeExecutable=beforeExecutable;const schema=this.#outbox?12:this.#multi?11:this.#state?10:this.#optimized?9:this.#shared?8:this.#typed?7:this.#components?3:this.#executable?2:1;
+  for(const [name,value,max] of [['maxPins',maxPins,1024],['maxCandidates',maxCandidates,128],['maxEvidenceEntries',maxEvidenceEntries,1000000]])if(value!==undefined&&(!Number.isInteger(value)||value<1||value>max))throw Error('invalid '+name);
+  this.#maxPins=maxPins;this.#maxCandidates=maxCandidates;this.#maxEvidenceEntries=maxEvidenceEntries;
+  if(maxPins!==undefined)this.#pins=new Map();
+  if(maxCandidates!==undefined)this.#candidates=new Map();
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -55,11 +60,17 @@ export class MerkleProject{
    }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
   }catch(e){this.#db.close();throw e;}
  }
- close(){this.#warm=null;this.#db.close();}
+ #ensureOpen(){if(this.#closed)throw new Rejected('closed','project closed');}
+ #capacity(kind){this.#ensureOpen();const map=kind==='pin'?this.#pins:this.#candidates,limit=kind==='pin'?this.#maxPins:this.#maxCandidates;if(limit!==undefined&&map.size>=limit)throw new Rejected('resource',kind+' handle limit reached');}
+ evidenceUsage(pin){return this.#pinned(pin).project.evidenceUsage;}
+ resourceUsage(){return {closed:this.#closed,pins:this.#maxPins===undefined?null:this.#pins.size,maxPins:this.#maxPins??null,candidates:this.#maxCandidates===undefined?null:this.#candidates.size,maxCandidates:this.#maxCandidates??null};}
+ releasePin(pin){this.#ensureOpen();if(!this.#pins.delete(pin))throw Error('unknown pinned revision');return true;}
+ discardCandidate(candidate){this.#ensureOpen();if(!this.#candidates.delete(candidate))throw Error('unknown candidate');return true;}
+ close(){if(this.#closed)return;this.#closed=true;this.#warm=null;this.#pins=this.#maxPins===undefined?new WeakMap():new Map();this.#candidates=this.#maxCandidates===undefined?new WeakMap():new Map();this.#completed=new WeakMap();this.#db.close();}
  get stats(){return {...this.#stats};}
- storage(){const r=this.#db.prepare('SELECT count(*) AS objects,coalesce(sum(length(payload)),0) AS bytes FROM objects').get();return {...r};}
- head(){const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:gen(r.generation);}
- history(){return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
+ storage(){this.#ensureOpen();const r=this.#db.prepare('SELECT count(*) AS objects,coalesce(sum(length(payload)),0) AS bytes FROM objects').get();return {...r};}
+ head(){this.#ensureOpen();const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:gen(r.generation);}
+ history(){this.#ensureOpen();return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
  #row(g){gen(g);const r=this.#db.prepare('SELECT * FROM revisions WHERE generation=?').get(g);if(!r||!digest(r.root)||!digest(r.snapshot))throw Error('unknown or invalid revision');return r;}
  #put(value,pending){const bytes=Buffer.from(canonical(value));if(bytes.length>MAX_OBJECT)throw Error('object too large');const id=sha(bytes);pending.set(id,bytes);return id;}
  #read(id,pending){
@@ -135,7 +146,7 @@ export class MerkleProject{
   catch{this.#stats.receiptWriteFailures++;}
  }
  #verifyManifest(m,useReceipts){
-  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority,typedMemory:this.#typed}),c=project.bootstrap,receipts=[];
+  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority,typedMemory:this.#typed,maxEvidenceEntries:this.#maxEvidenceEntries}),c=project.bootstrap,receipts=[];
   for(const x of m.certificates)if(!useReceipts||!this.#lookupReceipt(project,c,x.id,'verify',x.certificate))this.#checkProof(project,c,x.id,x.certificate,receipts);
   for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
   const revision=project.publish(c);return {project,revision,receipts};
@@ -184,6 +195,7 @@ export class MerkleProject{
   const h=Object.freeze({baseGeneration:base,root,snapshot});this.#candidates.set(h,{base,root,snapshot,kind,objects,cache});return h;
  }
  bootstrap(nodes,certificates,statePolicy){
+  this.#capacity('candidate');
   if(this.#state?(statePolicy===undefined):(statePolicy!==undefined))throw Error('state policy required only for transactional project');
   if(this.head()!==0)throw new Conflict(0,this.head());
   if(!Array.isArray(nodes)||nodes.length<1||nodes.length>MAX_NODES||!Array.isArray(certificates)||certificates.length!==nodes.length)throw Error('invalid bootstrap');
@@ -207,9 +219,9 @@ export class MerkleProject{
   const root=this.#put(record,objects);checked.info=this.#info(root,objects);
   return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
  }
- #pinned(h){const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
- pin(g=this.head()){
-  const row=this.#row(g);let checked;
+ #pinned(h){this.#ensureOpen();const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
+ pin(g){
+  this.#capacity('pin');g=g??this.head();const row=this.#row(g);let checked;
   if(this.#warm?.info.root===row.root){
    // Verify root record; unchanged children are trusted immutable objects on the warm path.
    // Audit/restart verifies every referenced object. Warm execution uses in-memory checked data.
@@ -221,7 +233,7 @@ export class MerkleProject{
  exportManifest(pin){const p=this.#pinned(pin);return this.#manifest(this.#info(p.info.root));}
  audit(g=this.head()){const row=this.#row(g),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});return {generation:g,root:checked.info.root,snapshot:checked.revision.snapshot.id};}
  stage(base,edits){
-  const p=this.#pinned(base),info=p.info;
+  this.#capacity('candidate');const p=this.#pinned(base),info=p.info;
   if(!Array.isArray(edits)||edits.length===0)throw Error('nonempty implementation edits required');
   const replacements=new Map();
   for(const input of edits){
@@ -267,20 +279,20 @@ export class MerkleProject{
   const values=[];for(let i=lo;i<ids.length&&values.length<limit+1&&ids[i].startsWith(prefix);i++)values.push(ids[i]);
   return {ids:values.slice(0,limit),next:values.length>limit?values[limit-1]:null};
  }
- proposalDetails(candidate){const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats,...(this.#components?{executable:c.cache.executableStats}:{})});}
+ proposalDetails(candidate){this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c){const done=this.#completed.get(candidate);if(done?.details)return normalized(done.details);throw Error('unknown implementation candidate');}if(c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats,...(this.#components?{executable:c.cache.executableStats}:{})});}
  executableArtifact(pin){const p=this.#pinned(pin);return this.#artifact(p.info.record);}
  componentArtifact(pin,id){const p=this.#pinned(pin);if(!this.#components)throw Error('component policy required');const i=p.info.index.get(id);if(i===undefined)throw Error('unknown component');const l=this.#lookup(p.info,i),key=p.project.inspectPublished(p.revision,id).keys.codegen;return {ref:l.artifact,bytes:this.#componentObject(l.artifact,key)};}
  runTyped(pin,id,input,param){const p=this.#pinned(pin);if(!this.#typed)throw Error('typed component policy required');return runTypedComponent(p.runtime,p.info.index,p.info.ids.length,id,input,param);}
  optimizedArtifact(pin,id){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);if(!e)return null;return {key:e.key,ref:e.ref,bytes:this.#optimizedObject(e.ref,e.key)};}
  runOptimized(pin,id,input,param){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);return e?e.run(input,param):this.runTyped(pin,id,input,param);}
  auditState(pin){if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin);const read=id=>p.project.inspectPublished(p.revision,id).node;return (this.#multi?auditMulti:auditStateLedger)(this.#db,p.statePolicy,read,this.#outbox?{auditEffects:()=>auditOutbox(this.#db,p.statePolicy,read)}:undefined);}
- effectSession(pin,grants){if(!this.#outbox)throw Error('outbox policy required');const p=this.#pinned(pin);return new EffectSession(this.#db,p.statePolicy,grants,{clock:this.#effectClock});}
+ effectSession(pin,grants){if(!this.#outbox)throw Error('outbox policy required');const p=this.#pinned(pin);return new EffectSession(this.#db,p.statePolicy,grants,{clock:this.#effectClock,ensureOpen:()=>this.#ensureOpen()});}
  stateSession(pin,grants){
-  if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin),policyRef=p.info.record.statePolicy;
-  const Session=this.#multi?MultiSession:StateSession;return new Session(this.#db,p.statePolicy,grants,{head:()=>this.head(),checkPin:h=>{
+  if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin),policyRef=p.info.record.statePolicy,policy=p.statePolicy;
+  const Session=this.#multi?MultiSession:StateSession;return new Session(this.#db,policy,grants,{ensureOpen:()=>this.#ensureOpen(),head:()=>this.head(),checkPin:h=>{
    const q=this.#pinned(h);if(q.info.record.statePolicy!==policyRef)throw Error('state capability policy mismatch');
    return {generation:h.generation};
-  },execute:(h,id,args)=>this.run(h,id,args),beforeCommit:this.#beforeStateCommit,afterWrite:this.#outbox?x=>enqueueEffects(this.#db,p.statePolicy,x):undefined});
+  },execute:(h,id,args)=>this.run(h,id,args),beforeCommit:this.#beforeStateCommit,afterWrite:this.#outbox?x=>enqueueEffects(this.#db,policy,x):undefined});
  }
  runInterpreter(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  run(pin,id,args){const p=this.#pinned(pin);return this.#components?runComponent(p.runtime,p.info.index,p.info.ids.length,id,args):p.project.run(p.revision,id,args);}
@@ -306,7 +318,8 @@ export class MerkleProject{
   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
  publish(candidate){
-  const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
+  this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c){const done=this.#completed.get(candidate);if(done)throw new Conflict(done.base,this.head());throw Error('unknown candidate');}
+  const details=c.kind==='publish'?this.proposalDetails(candidate):null;
   const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
    let checked=c.cache.checked;
@@ -314,10 +327,12 @@ export class MerkleProject{
    if(checked.revision.snapshot.id!==c.snapshot)throw Error('local snapshot mismatch');
    this.#warm=checked;
   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
+  // A published candidate no longer retains its heavy staged graph, code or CAS objects.
+  this.#completed.set(candidate,{base:c.base,details});this.#candidates.delete(candidate);
   return committed;
  }
  rollback(target,expectedGeneration){
-  gen(expectedGeneration);const row=this.#row(target),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});
+  this.#ensureOpen();gen(expectedGeneration);const row=this.#row(target),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});
   const r=this.#commit(expectedGeneration,row.root,row.snapshot,'rollback',new Map(),target,checked.receipts);this.#warm=checked;return r;
  }
 }

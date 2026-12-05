@@ -91,19 +91,23 @@ function calculate(policy,op,request,values,execute){
 }
 function receipt(request,generation,changes,replayed){return {requestId:request.requestId,operation:request.operation,generation,changes:changes.map(c=>({...c})),replayed};}
 export class MultiSession{
- #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;#afterWrite;
- constructor(db,policy,grants,{head,checkPin,execute,beforeCommit,afterWrite}){
-  this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;this.#afterWrite=afterWrite;
+ #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;#closed=false;#checkHost;#afterWrite;
+ constructor(db,policy,grants,{head,checkPin,execute,beforeCommit,afterWrite,ensureOpen=()=>{}}){
+  this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;this.#checkHost=ensureOpen;this.#afterWrite=afterWrite;
   shape(grants,['read','invoke']);if(!Array.isArray(grants.read)||!Array.isArray(grants.invoke)||grants.read.length>MAX||grants.invoke.length>MAX)throw Error('invalid grants');
   const reads=new Set(grants.read),invokes=new Set(grants.invoke);
   if(reads.size!==grants.read.length||invokes.size!==grants.invoke.length||[...reads].some(id=>!policy.cells.some(c=>c.id===id))||[...invokes].some(id=>!policy.operations.some(o=>o.id===id)))throw Error('unknown or duplicate capability');
   this.#grants={reads,invokes};Object.freeze(this);
  }
+ close(){this.#closed=true;}
+ #ensureOpen(){if(this.#closed)fail('closed','state session closed');this.#checkHost();}
  read(ids){
+  this.#ensureOpen();
   if(!Array.isArray(ids)||!ids.length||ids.length>MAX||new Set(ids).size!==ids.length||ids.some(id=>!this.#grants.reads.has(id)))fail('forbidden','state read not granted');
   this.#db.exec('BEGIN');try{const generation=this.#head(),values=readMulti(this.#db,this.#policy);const out={generation,cells:ids.map(id=>({...values.get(id)}))};this.#db.exec('COMMIT');return out;}catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
  invoke(pin,request){
+  this.#ensureOpen();
   if(!this.#grants.invokes.has(request?.operation))fail('forbidden','state operation not granted');
   const op=this.#policy.operations.find(o=>o.id===request.operation);requestShape(request,op);
   const identity=this.#checkPin(pin),encoded=canonical(request);

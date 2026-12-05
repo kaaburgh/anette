@@ -1,0 +1,9 @@
+# E008d — Runtime handle lifetimes
+
+Opt-in project-wide limits for active pins and candidates (strong maps requiring explicit release/discard); legacy weak handles retained when limits unspecified. Capacity checked before graph replay or proposal verification. Successful publish consumes heavy candidate state, preserves only lightweight diagnostics via weak metadata. AgentSession scopes every temporary pin, discards pending proposals on close, and obeys shared project limits across sessions. Explicit state/effect capability session close, project close invalidates all handles and sessions. CLI uses bounded handles. Not a byte-level memory cap, no GC/RSS guarantee, proof/test evidence sets and durable CAS/receipt history still grow, no general concurrent execution. CI pending.
+E008e: added optional per-ProofProject bounded reusable proof/test caches. Candidate-local evidence cannot be evicted mid-verification; unchanged artifact keys inherit evidence from an authentic published base. Full diagnostic uses both inheritance and local/cache evidence. Limits are per cache kind, not total process bytes; candidate obligations and durable history remain separate. CI pending.
+
+
+## Final evidence
+
+CI [47511656038](https://github.com/kaaburgh/anette/actions/runs/47511656038), job 145648078799: 180/180 tests passed. Earlier run 47511432274 exposed two compatibility regressions (repeat publication conflict and closed-project error); fixed in fcc26f988e91dbbb2adf224e12ad8df4ddc86033. Tests include a one-entry evidence cache and repeated edits/discards/reopen. Limits are per project/session or proof cache, not a hard process RSS limit; durable history and candidate obligations can grow. Next: bounded worker execution, concurrent read snapshots and resource accounting; no claim of general sandbox security.
