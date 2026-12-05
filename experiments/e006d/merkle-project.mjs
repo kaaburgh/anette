@@ -285,13 +285,13 @@ export class MerkleProject{
  optimizedArtifact(pin,id){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);if(!e)return null;return {key:e.key,ref:e.ref,bytes:this.#optimizedObject(e.ref,e.key)};}
  runOptimized(pin,id,input,param){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);return e?e.run(input,param):this.runTyped(pin,id,input,param);}
  auditState(pin){if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin);const read=id=>p.project.inspectPublished(p.revision,id).node;return (this.#multi?auditMulti:auditStateLedger)(this.#db,p.statePolicy,read,this.#outbox?{auditEffects:()=>auditOutbox(this.#db,p.statePolicy,read)}:undefined);}
- effectSession(pin,grants){if(!this.#outbox)throw Error('outbox policy required');const p=this.#pinned(pin);return new EffectSession(this.#db,p.statePolicy,grants,{clock:this.#effectClock});}
+ effectSession(pin,grants){if(!this.#outbox)throw Error('outbox policy required');const p=this.#pinned(pin);return new EffectSession(this.#db,p.statePolicy,grants,{clock:this.#effectClock,ensureOpen:()=>this.#ensureOpen()});}
  stateSession(pin,grants){
-  if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin),policyRef=p.info.record.statePolicy;
-  const Session=this.#multi?MultiSession:StateSession;return new Session(this.#db,p.statePolicy,grants,{head:()=>this.head(),checkPin:h=>{
+  if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin),policyRef=p.info.record.statePolicy,policy=p.statePolicy;
+  const Session=this.#multi?MultiSession:StateSession;return new Session(this.#db,policy,grants,{ensureOpen:()=>this.#ensureOpen(),head:()=>this.head(),checkPin:h=>{
    const q=this.#pinned(h);if(q.info.record.statePolicy!==policyRef)throw Error('state capability policy mismatch');
    return {generation:h.generation};
-  },execute:(h,id,args)=>this.run(h,id,args),beforeCommit:this.#beforeStateCommit,afterWrite:this.#outbox?x=>enqueueEffects(this.#db,p.statePolicy,x):undefined});
+  },execute:(h,id,args)=>this.run(h,id,args),beforeCommit:this.#beforeStateCommit,afterWrite:this.#outbox?x=>enqueueEffects(this.#db,policy,x):undefined});
  }
  runInterpreter(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  run(pin,id,args){const p=this.#pinned(pin);return this.#components?runComponent(p.runtime,p.info.index,p.info.ids.length,id,args):p.project.run(p.revision,id,args);}
@@ -318,6 +318,7 @@ export class MerkleProject{
  }
  publish(candidate){
   this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
+  const details=c.kind==='publish'?this.proposalDetails(candidate):null;
   const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
    let checked=c.cache.checked;
@@ -326,7 +327,7 @@ export class MerkleProject{
    this.#warm=checked;
   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
   // A published candidate no longer retains its heavy staged graph, code or CAS objects.
-  if(c.kind==='publish')this.#completed.set(candidate,this.proposalDetails(candidate));this.#candidates.delete(candidate);
+  if(details)this.#completed.set(candidate,details);this.#candidates.delete(candidate);
   return committed;
  }
  rollback(target,expectedGeneration){

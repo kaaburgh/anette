@@ -79,14 +79,14 @@ export function auditOutbox(db,policy,read){
 }
 function item(r){return {deliveryKey:r.delivery_key,requestId:r.request_id,ordinal:r.ordinal,effect:r.effect,payload:r.payload,generation:r.generation,attempt:r.attempts,leaseToken:r.lease_token,leaseUntil:r.lease_until};}
 export class EffectSession{
- #db;#grants;#clock;#closed=false;
- constructor(db,policy,grants,{clock=Date.now}={}){
+ #db;#grants;#clock;#closed=false;#checkHost;
+ constructor(db,policy,grants,{clock=Date.now,ensureOpen=()=>{}}={}){
   shape(grants,['deliver']);if(!Array.isArray(grants.deliver)||grants.deliver.length>MAX||new Set(grants.deliver).size!==grants.deliver.length||grants.deliver.some(id=>!policy.effects.some(e=>e.id===id)))throw Error('invalid delivery grants');
   if(typeof clock!=='function')throw Error('invalid trusted clock');
-  this.#db=db;this.#grants=new Set(grants.deliver);this.#clock=clock;Object.freeze(this);
+  this.#db=db;this.#grants=new Set(grants.deliver);this.#clock=clock;this.#checkHost=ensureOpen;Object.freeze(this);
  }
  close(){this.#closed=true;}
- #ensureOpen(){if(this.#closed)fail('closed','effect session closed');}
+ #ensureOpen(){if(this.#closed)fail('closed','effect session closed');this.#checkHost();}
  #now(){const n=this.#clock();if(!nonnegative(n)||n>Number.MAX_SAFE_INTEGER-MAX_LEASE_MS)throw Error('invalid trusted clock');return n;}
  #tx(fn){this.#ensureOpen();this.#db.exec('BEGIN IMMEDIATE');try{const result=fn();this.#db.exec('COMMIT');return result;}catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}}
  claim({leaseMs=30000}={}){

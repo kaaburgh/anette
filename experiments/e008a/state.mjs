@@ -66,9 +66,9 @@ export function auditStateLedger(db,policy,read){
  }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
 }
 export class StateSession{
- #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;#closed=false;
- constructor(db,policy,grants,{head,checkPin,execute,beforeCommit}){
-  this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;
+ #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;#closed=false;#checkHost;
+ constructor(db,policy,grants,{head,checkPin,execute,beforeCommit,ensureOpen=()=>{}}){
+  this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;this.#checkHost=ensureOpen;
   shape(grants,['read','invoke']);
   if(!Array.isArray(grants.read)||!Array.isArray(grants.invoke)||grants.read.length>MAX||grants.invoke.length>MAX)throw Error('invalid capability grants');
   const reads=new Set(grants.read),invokes=new Set(grants.invoke);
@@ -76,7 +76,7 @@ export class StateSession{
   this.#grants={reads,invokes};Object.freeze(this);
  }
  close(){this.#closed=true;}
- #ensureOpen(){if(this.#closed)fail('closed','state session closed');}
+ #ensureOpen(){if(this.#closed)fail('closed','state session closed');this.#checkHost();}
  read(id){
   this.#ensureOpen();
   if(!this.#grants.reads.has(id))fail('forbidden','state read not granted');
