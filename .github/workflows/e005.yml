@@ -1,0 +1,30 @@
+name: E005
+on:
+  push:
+    branches: ['experiment/e005-evidence']
+  pull_request:
+    paths: ['experiments/e005/**', 'experiments/e004/**', '.github/workflows/e005.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e005/bench.mjs > results/e005-results.jsonl
+          node experiments/e005/publish-bench.mjs > results/e005-publish.jsonl
+          python3 -c 'import json,sys; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for f in sys.argv[1:] for l in open(f) if l.strip()]' results/e005-results.jsonl results/e005-publish.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e005-evidence
+          path: results/
