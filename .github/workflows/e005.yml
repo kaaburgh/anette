@@ -22,8 +22,7 @@ jobs:
           (lscpu; uname -a; node -v) > results/environment.txt
           node experiments/e005/bench.mjs > results/e005-results.jsonl
           node experiments/e005/publish-bench.mjs > results/e005-publish.jsonl
-          node -e 'for(const l of ["results/e005-results.jsonl","results/e005-publish.jsonl"].map(f=>require("fs").readFileSync(f,"utf8").trim()).join("\n").split("
-")){const v=JSON.parse(l);delete v.raw;console.log(JSON.stringify(v))}'
+          python3 -c 'import json,sys; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for f in sys.argv[1:] for l in open(f) if l.strip()]' results/e005-results.jsonl results/e005-publish.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
