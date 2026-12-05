@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
 import {TYPED_BACKEND} from '../e007j/semantics.mjs';
-import {BACKEND,prepareComponents,runComponent,binaryDigest} from '../e006g/components.mjs';
+import {BACKEND,prepareComponents,runComponent,runTypedComponent,binaryDigest} from '../e006g/components.mjs';
 import {prepareExecutable} from '../e007/wasm.mjs';
 import {Conflict} from '../e006/durable.mjs';
 
@@ -231,6 +231,7 @@ export class MerkleProject{
  proposalDetails(candidate){const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats,...(this.#components?{executable:c.cache.executableStats}:{})});}
  executableArtifact(pin){const p=this.#pinned(pin);return this.#artifact(p.info.record);}
  componentArtifact(pin,id){const p=this.#pinned(pin);if(!this.#components)throw Error('component policy required');const i=p.info.index.get(id);if(i===undefined)throw Error('unknown component');const l=this.#lookup(p.info,i),key=p.project.inspectPublished(p.revision,id).keys.codegen;return {ref:l.artifact,bytes:this.#componentObject(l.artifact,key)};}
+ runTyped(pin,id,input,param){const p=this.#pinned(pin);if(!this.#typed)throw Error('typed component policy required');return runTypedComponent(p.runtime,p.info.index,p.info.ids.length,id,input,param);}
  runInterpreter(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  run(pin,id,args){const p=this.#pinned(pin);return this.#components?runComponent(p.runtime,p.info.index,p.info.ids.length,id,args):p.project.run(p.revision,id,args);}
  #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){

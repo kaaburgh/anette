@@ -117,16 +117,30 @@ function strategy(node){
 }
 export function emitSlice(node){return Buffer.from(strategy(node).emit(node.implementation));}
 export function checkSlice(bytes,node){strategy(node).check(bytes,node.implementation);return true;}
+// Trusted synchronous embedding API. Typed input is borrowed only for the duration
+// of one call; shared backing memory is rejected, and output is always owned.
+const LITTLE_ENDIAN=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
+export function validateBorrowed(input,param){
+ if(!(input instanceof Int32Array)||!(input.buffer instanceof ArrayBuffer)||input.length>CAP||!i32(param))fail('precondition','expected non-shared bounded Int32Array and i32 parameter');
+ // Detached buffers must not masquerade as an empty slice.
+ try{new Uint8Array(input.buffer,0,0);}catch{fail('precondition','detached input buffer');}
+ return [input,param];
+}
+function exportResult(value){return value instanceof Int32Array?Array.from(value):value;}
 export function instantiateSlice(node,mod){
  const instance=new WebAssembly.Instance(mod),memory=instance.exports.memory,view=new DataView(memory.buffer),map=node.interface.kind==='slice-map';
- // Private scratch memory, synchronous no-reentry call. Only initialized input and copied output exposed.
- return (input,param)=>{
-  const [a,p]=sliceArgs([input,param]);for(let i=0;i<a.length;i++)view.setInt32(i*4,a[i],true);
-  const out=instance.exports.run(a.length,p);
+ const inputView=new Int32Array(memory.buffer,0,CAP),outputView=map?new Int32Array(memory.buffer,CAP*4,CAP):null;
+ const prepared=(input,param)=>{
+  // Internal callers pass already validated, non-shared i32 slices. No guest memory
+  // is exposed and no callback executes while the guest owns its scratch regions.
+  if(LITTLE_ENDIAN)inputView.set(input);else for(let i=0;i<input.length;i++)view.setInt32(i*4,input[i],true);
+  const out=instance.exports.run(input.length,param);
   if(!map)return out;
-  if(out<0||out>a.length)fail('runtime','invalid output prefix length');
-  return Array.from({length:out},(_,i)=>view.getInt32(CAP*4+4*i,true));
+  if(out<0||out>input.length)fail('runtime','invalid output prefix length');
+  return LITTLE_ENDIAN?outputView.slice(0,out):Int32Array.from({length:out},(_,i)=>view.getInt32(CAP*4+4*i,true));
  };
+ const fn=(input,param)=>exportResult(prepared(...sliceArgs([input,param])));
+ return Object.freeze({fn,prepared});
 }
 
 // Tiny executable orchestration plan, not native/Wasm code. Exact byte decoder checks
@@ -151,9 +165,11 @@ export function checkFlow(bytes,node,read){
  return Object.freeze(decoded);
 }
 export function instantiateFlow(node,plan,children){
- return (input,param)=>{
-  const [a,p]=sliceArgs([input,param]);let value=Array.from(a);
-  for(const id of plan){const child=children.get(id);if(!child)throw Error('missing flow link');value=child.fn(value,p);}
+ const prepared=(input,param)=>{
+  let value=input;
+  for(const id of plan){const child=children.get(id);if(!child?.prepared)throw Error('missing typed flow link');value=child.prepared(value,param);}
   return value;
  };
+ const fn=(input,param)=>exportResult(prepared(...sliceArgs([input,param])));
+ return Object.freeze({fn,prepared});
 }

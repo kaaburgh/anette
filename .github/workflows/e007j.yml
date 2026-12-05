@@ -20,6 +20,8 @@ jobs:
           mkdir -p results
           (lscpu; uname -a; node -v) > results/environment.txt
           node experiments/e007j/bench.mjs > results/typed.jsonl
+          node experiments/e007j/buffer-bench.mjs > results/buffers.jsonl
+          cat results/buffers.jsonl
           python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for l in open("results/typed.jsonl") if l.strip()]'
       - uses: actions/upload-artifact@v4
         if: always()

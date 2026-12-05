@@ -2,7 +2,7 @@
 // Callers import actual Wasm functions from the same revision, never mutable dispatch.
 import {emitComponent} from '../e007/wasm.mjs';
 import {checkComponent} from '../e007/translation.mjs';
-import {isSlice,emitSlice,checkSlice,instantiateSlice,sameSliceResult,emitFlow,checkFlow,instantiateFlow} from '../e007j/semantics.mjs';
+import {isSlice,emitSlice,checkSlice,instantiateSlice,sameSliceResult,emitFlow,checkFlow,instantiateFlow,validateBorrowed} from '../e007j/semantics.mjs';
 import {checkedInputs} from '../e005/proof.mjs';
 import {createHash} from 'node:crypto';
 export const BACKEND='wasm-import-component-v1';
@@ -14,9 +14,9 @@ function set(t,i,v,lo,hi){if(hi-lo===1)return v;const m=(lo+hi)>>1;return Object
 function checkedModule(bytes,node,read){if(node.interface.kind==='slice-flow')return checkFlow(bytes,node,read);if(isSlice(node.interface))checkSlice(bytes,node);else checkComponent(bytes,node,read);if(!WebAssembly.validate(bytes))throw Error('component engine validation failed');return new WebAssembly.Module(bytes);}
 function instantiate(node,mod,children){
  if(isSlice(node.interface)){
-  if(node.interface.kind!=='slice-flow'&&children.size)throw Error('slice leaf cannot call');const fn=node.interface.kind==='slice-flow'?instantiateFlow(node,mod,children):instantiateSlice(node,mod);
+  if(node.interface.kind!=='slice-flow'&&children.size)throw Error('slice leaf cannot call');const {fn,prepared}=node.interface.kind==='slice-flow'?instantiateFlow(node,mod,children):instantiateSlice(node,mod);
   for(const t of node.tests)if(!sameSliceResult(node.interface,fn(...t.args),t.expected))throw Error('slice executable test failed: '+node.id);
-  return {fn,cost:0,depth:1};
+  return {fn,prepared,cost:0,depth:1};
  }
  let cost=1+node.implementation.ops.length,depth=1;
  for(const op of node.implementation.ops)if(op.op==='call'){
@@ -67,3 +67,9 @@ export function runComponent(tree,index,count,id,args){
  return entry.fn(...xs);
 }
 export function binaryDigest(bytes){return digest(bytes);}
+
+export function runTypedComponent(tree,index,count,id,input,param){
+ const i=index.get(id);if(i===undefined)throw Error('unknown component');const entry=get(tree,i,0,count);
+ if(!entry.prepared)throw Error('typed slice component required');
+ return entry.prepared(...validateBorrowed(input,param));
+}
