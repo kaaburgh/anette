@@ -131,7 +131,7 @@
       "original": "    } else if minor > 0 {\n        if ver.minor != minor {\n            return false;\n        }",
       "seed": "    } else if minor > 0 {\n        if ver.minor < minor {\n            return false;\n        }",
       "solution": "    } else if minor > 0 {\n        if ver.minor != minor {\n            return false;\n        }",
-      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn zero_major_caret() {\n    let req = VersionReq::parse(\"^0.7.12\").unwrap();\n    assert!(req.matches(&Version::parse(\"0.7.13\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.7.11\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.8.0\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"1.0.0\").unwrap()));\n    assert!(VersionReq::parse(\"^2.7.12\").unwrap().matches(&Version::parse(\"2.8.0\").unwrap()));\n}\n"
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn zero_major_caret() {\n    let req = VersionReq::parse(\"^0.7.12\").unwrap();\n    assert!(req.matches(&Version::parse(\"0.7.13\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.7.11\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.8.0\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.8.13\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"1.0.0\").unwrap()));\n    assert!(VersionReq::parse(\"^2.7.12\").unwrap().matches(&Version::parse(\"2.8.0\").unwrap()));\n}\n"
     },
     {
       "id": "r06-strip-build",

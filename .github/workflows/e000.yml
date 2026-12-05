@@ -2,6 +2,7 @@ name: E000 corpus preflight
 on:
   push:
     branches: ['experiment/e000-agent-baseline-corpus']
+    paths: ['experiments/e000/corpus.json', 'experiments/e000/preflight.mjs', '.github/workflows/e000.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,6 +30,12 @@ jobs:
           (cd upstream-rust && cargo generate-lockfile && cargo metadata --locked --format-version 1 > ../preflight-results/cargo-metadata.json)
           cp upstream-rust/Cargo.lock preflight-results/Cargo.lock
           node experiments/e000/preflight.mjs rust upstream-rust preflight-results/preflight.jsonl
+      - name: Emit exact preflight evidence for archival
+        run: |
+          set -euo pipefail
+          tar -czf preflight.tar.gz -C preflight-results .
+          echo "ARCHIVE_GIT_SHA:$(git hash-object preflight.tar.gz)"
+          base64 -w 3000 preflight.tar.gz | sed 's/^/ARCHIVE_B64:/'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -61,43 +68,14 @@ jobs:
           (cd upstream-ts && pnpm install --frozen-lockfile && pnpm list --depth 0 --json > ../preflight-results/dependencies.json)
           cp upstream-ts/pnpm-lock.yaml preflight-results/pnpm-lock.yaml
           node experiments/e000/preflight.mjs typescript upstream-ts preflight-results/preflight.jsonl
+      - name: Emit exact preflight evidence for archival
+        run: |
+          set -euo pipefail
+          tar -czf preflight.tar.gz -C preflight-results .
+          echo "ARCHIVE_GIT_SHA:$(git hash-object preflight.tar.gz)"
+          base64 -w 3000 preflight.tar.gz | sed 's/^/ARCHIVE_B64:/'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: e000-typescript-preflight
           path: preflight-results/
-  archive-prerequisite-evidence:
-    # One-time read-only archival of already completed CI outputs. No inference.
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    strategy:
-      matrix:
-        include:
-          - id: e001
-            run: 47532245857
-            artifact: e001-results
-          - id: e003
-            run: 47532713850
-            artifact: e003-reference-evidence
-          - id: e004
-            run: 47532256851
-            artifact: e004-evidence
-          - id: e003c
-            run: 47511167060
-            artifact: e003c-real-model-evidence
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          run-id: ${{ matrix.run }}
-          github-token: ${{ github.token }}
-          path: evidence
-      - name: Emit exact archived evidence for repository archival
-        run: |
-          set -euo pipefail
-          tar -czf evidence.tar.gz -C evidence .
-          echo "ARCHIVE_GIT_SHA:$(git hash-object evidence.tar.gz)"
-          base64 -w 3000 evidence.tar.gz | sed 's/^/ARCHIVE_B64:/'
