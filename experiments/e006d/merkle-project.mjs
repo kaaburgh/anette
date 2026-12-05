@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
+import {TYPED_BACKEND} from '../e007j/semantics.mjs';
 import {BACKEND,prepareComponents,runComponent,binaryDigest} from '../e006g/components.mjs';
 import {prepareExecutable} from '../e007/wasm.mjs';
 import {Conflict} from '../e006/durable.mjs';
@@ -26,10 +27,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#components;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
  constructor(root,{beforeCommit,beforeExecutable,receiptKey,receiptEpoch,executable=false}={}){
-  if(![false,true,'components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#components=executable==='components';this.#policy=POLICY+(this.#components?'+'+BACKEND:this.#executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=this.#components?3:this.#executable?2:1;
+  if(![false,true,'components','typed-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#typed=executable==='typed-components';this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=this.#typed?4:this.#components?3:this.#executable?2:1;
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -128,17 +129,17 @@ export class MerkleProject{
   catch{this.#stats.receiptWriteFailures++;}
  }
  #verifyManifest(m,useReceipts){
-  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority}),c=project.bootstrap,receipts=[];
+  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority,typedMemory:this.#typed}),c=project.bootstrap,receipts=[];
   for(const x of m.certificates)if(!useReceipts||!this.#lookupReceipt(project,c,x.id,'verify',x.certificate))this.#checkProof(project,c,x.id,x.certificate,receipts);
   for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
   const revision=project.publish(c);return {project,revision,receipts};
  }
  #componentObject(ref,key,pending){
   const o=this.#read(ref,pending);shape(o,['kind','backend','codegenKey','bytes','binaryDigest']);
-  if(o.kind!=='component-executable'||o.backend!==BACKEND||o.codegenKey!==key||typeof o.bytes!=='string')throw Error('component artifact key mismatch');
+  if(o.kind!=='component-executable'||o.backend!==this.#componentBackend||o.codegenKey!==key||typeof o.bytes!=='string')throw Error('component artifact key mismatch');
   const bytes=Buffer.from(o.bytes,'base64');if(bytes.toString('base64')!==o.bytes||binaryDigest(bytes)!==o.binaryDigest)throw Error('component artifact corruption');return bytes;
  }
- #putComponent(key,bytes,objects){return this.#put({kind:'component-executable',backend:BACKEND,codegenKey:key,bytes:Buffer.from(bytes).toString('base64'),binaryDigest:binaryDigest(bytes)},objects);}
+ #putComponent(key,bytes,objects){return this.#put({kind:'component-executable',backend:this.#componentBackend,codegenKey:key,bytes:Buffer.from(bytes).toString('base64'),binaryDigest:binaryDigest(bytes)},objects);}
  #replay(root,pending,expected,{useReceipts=true}={}){
   this.#stats.replays++;const info=this.#info(root,pending),manifest=this.#manifest(info,pending),checked=this.#verifyManifest(manifest,useReceipts);
   if(expected!==undefined&&checked.revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');

@@ -2,12 +2,15 @@
 import {ReceiptAuthority,certificateDigest} from './receipts.mjs';
 import {IncrementalGraph} from '../e004/incremental.mjs';
 import {verifyCertificate,deriveCertificate,checkedInputs,execute,Rejected} from './proof.mjs';
+import {isSlice,verifySlice,deriveSlice,interpretSlice,validSliceResult,sameSliceResult,MAX_MEMORY_COMPONENTS} from '../e007j/semantics.mjs';
 const ENV=Object.freeze({irSemantics:'affine-i32-v1',compiler:'concrete-interpreter-v1',target:'signed-i32',flags:[],verifier:'affine-checker-v1',policy:'proof-and-independent-tests-v1',testEnvironment:'concrete-interpreter-v1'});
 export class ProofProject{
- #graph;#ids;#deps;#proofs=new Set();#tests=new Set();#candidates=new WeakMap();#published=new WeakSet();#active=null;#generation=0;#bootstrap;#authority;
- constructor(nodes,{receiptAuthority}={}){
+ #graph;#ids;#deps;#proofs=new Set();#tests=new Set();#candidates=new WeakMap();#published=new WeakSet();#active=null;#generation=0;#bootstrap;#authority;#typedMemory;
+ constructor(nodes,{receiptAuthority,typedMemory=false}={}){
+  if(typeof typedMemory!=='boolean')throw Error('invalid typed memory policy');this.#typedMemory=typedMemory;
+  if(typedMemory&&nodes.filter(n=>isSlice(n.interface)).length>MAX_MEMORY_COMPONENTS)throw Error('typed memory component budget');
   if(receiptAuthority!==undefined&&!(receiptAuthority instanceof ReceiptAuthority))throw Error('trusted receipt authority required');this.#authority=receiptAuthority;
-  this.#graph=new IncrementalGraph(nodes,ENV);this.#ids=nodes.map(n=>n.id).sort();
+  this.#graph=new IncrementalGraph(nodes,typedMemory?{...ENV,irSemantics:'affine-and-bounded-slice-v1',compiler:'typed-interpreter-v1',verifier:'affine-and-slice-normal-form-v1',policy:'typed-proof-test-v1',testEnvironment:'typed-concrete-interpreter-v1'}:ENV);this.#ids=nodes.map(n=>n.id).sort();
   this.#deps=new Map(nodes.map(n=>[n.id,n.dependencies.map(d=>{if(d.assumption!=='contract')throw Error('E005 only supports contract assumptions');return d.id;})]));
   this.#bootstrap=this.#candidate(this.#graph.initial,0,{verify:this.#ids,test:this.#ids});
  }
@@ -27,13 +30,13 @@ export class ProofProject{
  }
  // Explicit trusted operation; there is no user/agent authorization layer in this pilot.
  reviseRequirements(base,edits){
-  this.#revision(base);if(!Array.isArray(edits)||edits.some(e=>!e?.patch||Object.keys(e.patch).some(k=>!['contract','interface','tests'].includes(k))))throw Error('requirements edits only');
+  this.#revision(base);if(this.#typedMemory)throw Error('typed pilot requires fixed requirements');if(!Array.isArray(edits)||edits.some(e=>!e?.patch||Object.keys(e.patch).some(k=>!['contract','interface','tests'].includes(k))))throw Error('requirements edits only');
   const r=this.#graph.update(base.snapshot,edits);return {candidate:this.#candidate(r.snapshot,base.generation,r.impact),impact:r.impact,stats:r.stats};
  }
- derive(c,id){const s=this.#known(c);return deriveCertificate(this.#read(s,id),this.#dependencyFields(s,id));}
+ derive(c,id){const s=this.#known(c);const f=this.#read(s,id),d=this.#dependencyFields(s,id);return this.#typedMemory&&isSlice(f.interface)?deriveSlice(f,d):deriveCertificate(f,d);}
  verify(c,id,certificate){
   const s=this.#known(c),rec=this.#graph.inspect(s,id);
-  verifyCertificate(rec.fields,this.#dependencyFields(s,id),certificate);this.#proofs.add(rec.keys.verify);return {status:'verified',key:rec.keys.verify,...(this.#authority?{receipt:this.#authority.issue('verify',rec.keys.verify,certificateDigest(certificate))}:{})};
+  if(this.#typedMemory&&isSlice(rec.fields.interface))verifySlice(rec.fields,this.#dependencyFields(s,id),certificate);else verifyCertificate(rec.fields,this.#dependencyFields(s,id),certificate);this.#proofs.add(rec.keys.verify);return {status:'verified',key:rec.keys.verify,...(this.#authority?{receipt:this.#authority.issue('verify',rec.keys.verify,certificateDigest(certificate))}:{})};
  }
  // Restore only authenticated local cache evidence for the actual current artifact key.
  // Test receipts cannot bypass the conditional proof closure.
@@ -53,10 +56,11 @@ export class ProofProject{
   const s=this.#known(c);this.#requireProofs(c,s);
   const r=this.#graph.inspect(s,id),tests=r.fields.tests;if(!Array.isArray(tests)||tests.length<1||tests.length>128)throw Error('trusted test set required');
   for(const t of tests){
-   if(!t||Object.keys(t).sort().join(',')!=='args,expected'||!Number.isInteger(t.expected)||t.expected< -2147483648||t.expected>2147483647)throw Error('invalid test case');
-   checkedInputs(r.fields.interface,r.fields.contract,t.args);
-   const actual=execute(k=>this.#read(s,k),id,t.args);
-   if(actual!==t.expected)return {status:'failed',counterexample:{args:t.args,expected:t.expected,actual}};
+   const typed=this.#typedMemory&&isSlice(r.fields.interface);
+   if(!t||Object.keys(t).sort().join(',')!=='args,expected'||(typed?!validSliceResult(r.fields.interface,t.expected):!Number.isInteger(t.expected)||t.expected< -2147483648||t.expected>2147483647))throw Error('invalid test case');
+   if(!typed)checkedInputs(r.fields.interface,r.fields.contract,t.args);
+   const actual=typed?interpretSlice(r.fields,t.args):execute(k=>this.#read(s,k),id,t.args);
+   if(typed?!sameSliceResult(r.fields.interface,actual,t.expected):actual!==t.expected)return {status:'failed',counterexample:{args:t.args,expected:t.expected,actual}};
   }
   this.#tests.add(r.keys.test);return {status:'passed',cases:tests.length,key:r.keys.test,...(this.#authority?{receipt:this.#authority.issue('test',r.keys.test)}:{})};
  }
@@ -79,5 +83,5 @@ export class ProofProject{
  }
  // Trusted backend adapter: only genuinely published, immutable proof-checked revisions.
  exportVerified(revision){const r=this.#revision(revision);return this.#graph.export(r.snapshot).map(node=>({node,codegenKey:this.#graph.inspect(r.snapshot,node.id).keys.codegen}));}
- run(revision,id,args){const r=this.#revision(revision);return execute(k=>this.#read(r.snapshot,k),id,args);}
+ run(revision,id,args){const r=this.#revision(revision);const f=this.#read(r.snapshot,id);return this.#typedMemory&&isSlice(f.interface)?interpretSlice(f,args):execute(k=>this.#read(r.snapshot,k),id,args);}
 }
