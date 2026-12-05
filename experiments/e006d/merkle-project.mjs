@@ -5,6 +5,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
+import {FUSED_BACKEND} from '../e007j/fused.mjs';
+import {prepareOptimized} from '../e007q/optimized.mjs';
 import {SHARED_BACKEND} from '../e007j/shared.mjs';
 import {TYPED_BACKEND} from '../e007j/semantics.mjs';
 import {BACKEND,prepareComponents,runComponent,runTypedComponent,binaryDigest} from '../e006g/components.mjs';
@@ -28,10 +30,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
- constructor(root,{beforeCommit,beforeExecutable,receiptKey,receiptEpoch,executable=false}={}){
-  if(![false,true,'components','typed-components','typed-shared-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#shared=executable==='typed-shared-components';this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=this.#shared?8:this.#typed?7:this.#components?3:this.#executable?2:1;
+ constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,receiptKey,receiptEpoch,executable=false}={}){
+  if(![false,true,'components','typed-components','typed-shared-components','typed-optimized-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#optimized=executable==='typed-optimized-components';this.#shared=executable==='typed-shared-components'||this.#optimized;this.#beforeOptimize=beforeOptimize;this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'')+(this.#optimized?'+'+FUSED_BACKEND:'');this.#beforeExecutable=beforeExecutable;const schema=this.#optimized?9:this.#shared?8:this.#typed?7:this.#components?3:this.#executable?2:1;
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -65,8 +67,8 @@ export class MerkleProject{
   const value=JSON.parse(bytes.toString('utf8'));if(!Buffer.from(canonical(value)).equals(bytes))throw Error('noncanonical Merkle object');return value;
  }
  #root(root,pending){
-  const record=this.#read(root,pending);shape(record,['kind','policy','count','topology','tree',...(this.#executable?['executable']:[])]);
-  if(record.kind!=='manifest'||record.policy!==this.#policy||(this.#executable&&!digest(record.executable))||!Number.isInteger(record.count)||record.count<1||record.count>MAX_NODES||!digest(record.topology)||!digest(record.tree))throw Error('invalid manifest root');
+  const record=this.#read(root,pending);shape(record,['kind','policy','count','topology','tree',...(this.#executable?['executable']:[]),...(this.#optimized?['optimized']:[])]);
+  if(record.kind!=='manifest'||record.policy!==this.#policy||(this.#executable&&!digest(record.executable))||(this.#optimized&&!digest(record.optimized))||!Number.isInteger(record.count)||record.count<1||record.count>MAX_NODES||!digest(record.topology)||!digest(record.tree))throw Error('invalid manifest root');
   return record;
  }
  #artifact(record,pending){
@@ -141,11 +143,30 @@ export class MerkleProject{
   const bytes=Buffer.from(o.bytes,'base64');if(bytes.toString('base64')!==o.bytes||binaryDigest(bytes)!==o.binaryDigest)throw Error('component artifact corruption');return bytes;
  }
  #putComponent(key,bytes,objects){return this.#put({kind:'component-executable',backend:this.#componentBackend,codegenKey:key,bytes:Buffer.from(bytes).toString('base64'),binaryDigest:binaryDigest(bytes)},objects);}
+ #optimizedObject(ref,key,pending){
+  const o=this.#read(ref,pending);shape(o,['kind','backend','optimizationKey','bytes','binaryDigest']);
+  if(o.kind!=='optimized-executable'||o.backend!==FUSED_BACKEND||o.optimizationKey!==key||typeof o.bytes!=='string')throw Error('optimized artifact key mismatch');
+  const bytes=Buffer.from(o.bytes,'base64');if(bytes.toString('base64')!==o.bytes||binaryDigest(bytes)!==o.binaryDigest)throw Error('optimized artifact corruption');return bytes;
+ }
+ #optimizedIndex(ref,pending){
+  const o=this.#read(ref,pending);shape(o,['kind','entries']);
+  if(o.kind!=='optimized-index'||!Array.isArray(o.entries)||o.entries.length>64)throw Error('invalid optimized index');
+  for(let i=0;i<o.entries.length;i++){const e=o.entries[i];shape(e,['id','key','ref']);if(!validId(e.id)||!digest(e.key)||!digest(e.ref)||(i>0&&cmp(o.entries[i-1].id,e.id)>=0))throw Error('invalid optimized index entry');}
+  return o.entries;
+ }
+ #prepareOptimized(ids,read,objects,existing){
+  this.#beforeOptimize?.();
+  const prior=existing===undefined?null:new Map(this.#optimizedIndex(existing,objects).map(e=>[e.id,e]));
+  const result=prepareOptimized(ids,read,prior?{load:(id,key)=>{const e=prior.get(id);if(!e||e.key!==key)throw Error('missing or stale optimized artifact');return {ref:e.ref,bytes:this.#optimizedObject(e.ref,key,objects)};}}:{put:(key,bytes)=>this.#put({kind:'optimized-executable',backend:FUSED_BACKEND,optimizationKey:key,bytes:Buffer.from(bytes).toString('base64'),binaryDigest:binaryDigest(bytes)},objects)});
+  if(prior&&prior.size!==result.entries.length)throw Error('unexpected optimized artifact');
+  return {runtime:result.runtime,ref:existing??this.#put({kind:'optimized-index',entries:result.entries},objects)};
+ }
  #replay(root,pending,expected,{useReceipts=true}={}){
   this.#stats.replays++;const info=this.#info(root,pending),manifest=this.#manifest(info,pending),checked=this.#verifyManifest(manifest,useReceipts);
   if(expected!==undefined&&checked.revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
   if(this.#executable){this.#beforeExecutable?.();prepareExecutable(checked.project.exportVerified(checked.revision),this.#artifact(info.record,pending));}
   if(this.#components){this.#beforeExecutable?.();const result=prepareComponents({ids:info.ids,index:info.index,shared:this.#shared,read:id=>checked.project.inspectPublished(checked.revision,id),load:(id,key)=>{const ref=manifest.artifacts.get(id);return {ref,bytes:this.#componentObject(ref,key,pending)};}});checked.runtime=result.tree;checked.arena=result.arena;}
+  if(this.#optimized)checked.optimized=this.#prepareOptimized(info.ids,id=>checked.project.inspectPublished(checked.revision,id).node,pending,info.record.optimized).runtime;
   return {info,...checked};
  }
  #seal(base,root,snapshot,kind,objects,cache){
@@ -169,6 +190,7 @@ export class MerkleProject{
   const topology=this.#put({kind:'topology',ids},objects),tree=build(0,ids.length);
   const record={kind:'manifest',policy:this.#policy,count:ids.length,topology,tree};
   if(this.#executable)record.executable=this.#prepareArtifact(checked.project.exportVerified(checked.revision),objects);
+  if(this.#optimized){const o=this.#prepareOptimized(ids,id=>checked.project.inspectPublished(checked.revision,id).node,objects);record.optimized=o.ref;checked.optimized=o.runtime;}
   const root=this.#put(record,objects);checked.info=this.#info(root,objects);
   return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
  }
@@ -178,7 +200,7 @@ export class MerkleProject{
   if(this.#warm?.info.root===row.root){
    // Verify root record; unchanged children are trusted immutable objects on the warm path.
    // Audit/restart verifies every referenced object. Warm execution uses in-memory checked data.
-   const record=this.#root(row.root);if(this.#executable)this.#artifact(record);checked=this.#warm;this.#stats.warmPins++;
+   const record=this.#root(row.root);if(this.#executable)this.#artifact(record);if(this.#optimized)this.#optimizedIndex(record.optimized);checked=this.#warm;this.#stats.warmPins++;
    if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
   }else{checked=this.#replay(row.root,undefined,row.snapshot);this.#persistCache(checked.receipts);}
   this.#warm=checked;const pin=Object.freeze({generation:g,root:row.root,snapshot:row.snapshot,...(this.#executable?{executable:checked.info.record.executable}:{})});this.#pins.set(pin,checked);return pin;
@@ -200,6 +222,9 @@ export class MerkleProject{
   for(const id of p.project.pending(candidate).test)this.#checkTest(p.project,candidate,id,receipts);
   const remaining=p.project.pending(candidate);if(remaining.verify.length||remaining.test.length)throw Error('publication evidence missing');
   const objects=new Map();let runtime,arena,executableStats;
+  // Requirements/topology are fixed; independently checked optimized kernels
+  // depend only on contracts, not implementations. Prove each edited node and
+  // retest/relink the staged fallback before reusing them.
   if(this.#components){
    this.#beforeExecutable?.();
    const result=prepareComponents({ids:info.ids,index:info.index,read:id=>p.project.inspectCandidate(candidate,id),base:p.runtime,shared:this.#shared,arena:p.arena,affected:impact.test,put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});
@@ -219,7 +244,7 @@ export class MerkleProject{
   if(this.#executable)record.executable=this.#prepareArtifact(p.project.exportReadyCandidate(candidate),objects);
   const root=this.#put(record,objects);
   this.#stats.incrementalStages++;
-  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats,runtime,arena,executableStats});
+  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats,runtime,arena,executableStats,optimized:p.optimized});
  }
  inspect(pin,id){const p=this.#pinned(pin);return p.project.inspectPublished(p.revision,id);}
  listSymbols(pin,prefix='',limit=100,after=''){
@@ -233,6 +258,8 @@ export class MerkleProject{
  executableArtifact(pin){const p=this.#pinned(pin);return this.#artifact(p.info.record);}
  componentArtifact(pin,id){const p=this.#pinned(pin);if(!this.#components)throw Error('component policy required');const i=p.info.index.get(id);if(i===undefined)throw Error('unknown component');const l=this.#lookup(p.info,i),key=p.project.inspectPublished(p.revision,id).keys.codegen;return {ref:l.artifact,bytes:this.#componentObject(l.artifact,key)};}
  runTyped(pin,id,input,param){const p=this.#pinned(pin);if(!this.#typed)throw Error('typed component policy required');return runTypedComponent(p.runtime,p.info.index,p.info.ids.length,id,input,param);}
+ optimizedArtifact(pin,id){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);if(!e)return null;return {key:e.key,ref:e.ref,bytes:this.#optimizedObject(e.ref,e.key)};}
+ runOptimized(pin,id,input,param){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);return e?e.run(input,param):this.runTyped(pin,id,input,param);}
  runInterpreter(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  run(pin,id,args){const p=this.#pinned(pin);return this.#components?runComponent(p.runtime,p.info.index,p.info.ids.length,id,args):p.project.run(p.revision,id,args);}
  #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){
@@ -246,7 +273,7 @@ export class MerkleProject{
     if(insert.run(id,bytes).changes===1){newObjects++;newBytes+=bytes.length;}
     else if(!Buffer.from(read.get(id).payload).equals(bytes))throw Error('Merkle object corruption '+id);
    }
-   const record=this.#root(root);if(this.#executable)this.#artifact(record);this.#writeReceipts(receipts);
+   const record=this.#root(root);if(this.#executable)this.#artifact(record);if(this.#optimized)this.#optimizedIndex(record.optimized);this.#writeReceipts(receipts);
    this.#db.prepare('INSERT INTO revisions(generation,root,snapshot,previous_generation,kind,source_generation) VALUES(?,?,?,?,?,?)').run(next,root,snapshot,base||null,kind,source);
    if(this.#db.prepare('UPDATE head SET generation=? WHERE id=1 AND generation IS ?').run(next,base||null).changes!==1)throw Error('head compare-and-swap failed');
    this.#beforeCommit?.();this.#db.exec('COMMIT');
@@ -259,7 +286,7 @@ export class MerkleProject{
   const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
    let checked=c.cache.checked;
-   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate),runtime:c.cache.runtime,arena:c.cache.arena};
+   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate),runtime:c.cache.runtime,arena:c.cache.arena,optimized:c.cache.optimized};
    if(checked.revision.snapshot.id!==c.snapshot)throw Error('local snapshot mismatch');
    this.#warm=checked;
   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}

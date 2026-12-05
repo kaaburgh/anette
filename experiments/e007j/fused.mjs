@@ -2,6 +2,11 @@
 // WebAssembly SIMD binary encoding: https://github.com/WebAssembly/simd/blob/main/proposals/simd/BinarySIMD.md
 import {CAP} from '../e007f/slice.mjs';import {Reader} from '../e007f/translation.mjs';
 import {verifyFlow,FLOW_CERT,validateBorrowed} from './semantics.mjs';
+export const FUSED_BACKEND='wasm-fused-contract-v1';
+export function eligibleFused(node){
+ const p=node.contract?.primitives;
+ return node.interface?.kind==='slice-flow'&&Array.isArray(p)&&p[0]==='add-param'&&p.at(-1)==='sum'&&(p.length===2||p.length===3&&p[1]==='filter-gt');
+}
 function kind(node,read){
  verifyFlow(node,new Map(node.dependencies.map(d=>[d.id,read(d.id)])),FLOW_CERT);
  const sequence=JSON.stringify(node.contract.primitives);
@@ -57,13 +62,16 @@ export function checkFused(bytes,node,read){
  get(3);con(1);b.exact(106);set(3);b.exact(12,0,11,11);get(2);b.exact(11);b.end();
  if(!WebAssembly.validate(bytes))throw Error('fused translation: engine rejected');return true;
 }
-export function prepareFused(project,pin,id){
- // inspect authenticates the published pin. The optimization trusts only its
- // verified immutable contracts, never caller assertions or candidate verdicts.
- const node=project.inspect(pin,id).node,read=id=>project.inspect(pin,id).node;
- const b=emitFused(node,read);checkFused(b,node,read);
+// Trusted internal backend; callers must supply already verified graph records.
+export function prepareFusedNode(node,read,existing){
+ const b=existing===undefined?emitFused(node,read):Buffer.from(existing);checkFused(b,node,read);
  const instance=new WebAssembly.Instance(new WebAssembly.Module(b)),view=new Int32Array(instance.exports.memory.buffer),dv=new DataView(view.buffer),le=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
  const run=(input,p)=>{validateBorrowed(input,p);if(le)view.set(input);else for(let i=0;i<input.length;i++)dv.setInt32(i*4,input[i],true);return instance.exports.run(input.length,p);};
  for(const t of node.tests)if(run(Int32Array.from(t.args[0]),t.args[1])!==t.expected)throw Error('fused acceptance test failed');
  return Object.freeze({run,artifact:()=>Buffer.from(b)});
+}
+
+export function prepareFused(project,pin,id){
+ const node=project.inspect(pin,id).node,read=id=>project.inspect(pin,id).node;
+ return prepareFusedNode(node,read);
 }
