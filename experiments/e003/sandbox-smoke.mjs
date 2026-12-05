@@ -1,6 +1,6 @@
 import fs from 'node:fs';import {spawnSync} from 'node:child_process';import assert from 'node:assert/strict';import path from 'node:path';import {fileURLToPath} from 'node:url';
 const dir=path.resolve(process.argv[2]||'e003-out'),judge=fileURLToPath(new URL('./judge-candidate.mjs',import.meta.url));
-function check(format,file,status,kind='public',code){const r=spawnSync(process.execPath,[judge,'mix',format,file,kind],{encoding:'utf8',timeout:40000,maxBuffer:2*1024*1024});assert.equal(r.status,0,r.stderr);const d=JSON.parse(r.stdout);console.log(JSON.stringify({format,expected:status,result:d}));assert.equal(d.status,status);if(code)assert.equal(d.code,code);}
+function check(format,file,status,kind='public',code){const r=spawnSync(process.execPath,[judge,'mix',format,file,kind,...(kind==='holdout'?['123456']:[])],{encoding:'utf8',timeout:40000,maxBuffer:2*1024*1024});assert.equal(r.status,0,r.stderr);const d=JSON.parse(r.stdout);console.log(JSON.stringify({format,expected:status,result:d}));assert.equal(d.status,status);if(code)assert.equal(d.code,code);}
 for(const [format,ext] of [['air','air'],['json','json'],['wat','wat'],['rust','rs']])check(format,path.join(dir,'mix.'+ext),'passed','holdout');
 const wrong=path.join(dir,'wrong.air');fs.writeFileSync(wrong,'(fn (x k) 0)');check('air',wrong,'failed');
 const bad=path.join(dir,'bad.air');fs.writeFileSync(bad,'(fn (x k) (add true k))');check('air',bad,'rejected','public','type');
