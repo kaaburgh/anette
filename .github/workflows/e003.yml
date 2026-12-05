@@ -1,0 +1,38 @@
+name: E003
+on:
+  pull_request:
+    paths: ['experiments/e003/**', '.github/workflows/e003.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  references:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          mkdir -p e003-out
+          (lscpu; uname -a; node -v; rustc -Vv; python3 --version) | tee e003-out/environment.txt
+          node --test experiments/e003/ir.test.mjs
+          node experiments/e003/evaluate.mjs e003-out
+          node experiments/e003/bench.mjs > e003-out/lowering.json
+      - run: |
+          npm install --prefix experiments/e003 --ignore-scripts --no-audit --no-fund
+          cp experiments/e003/package-lock.json e003-out/
+          node experiments/e003/verify-external.mjs e003-out
+      - run: |
+          python3 -m pip install -r experiments/e003/requirements.txt
+          python3 -m pip freeze > e003-out/python-versions.txt
+          python3 experiments/e003/token_metrics.py e003-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e003-reference-evidence
+          path: e003-out/

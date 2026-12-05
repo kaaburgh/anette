@@ -1,0 +1,46 @@
+# E003a — Representation and deterministic lowering pilot
+
+E002's initial gate passed (PR #2). This independent PR deliberately does not choose a final IR or backend. H2 remains untested with actual LLMs.
+
+## Candidate semantics
+
+One pure function, parameters/results are 32-bit bit patterns, typed internal i32/bool values, explicit signed/unsigned comparisons, wrapping arithmetic, bounded fold, lexical immutable let. No imports, memory, recursion or arbitrary code. Compact S-expression and JSON AST are two serializations of the same AST; both go through one deterministic type/resource verifier and binary Wasm emitter. WAT is also emitted. Function signatures from task manifest. This is a narrow experimental IR, not a syntax commitment or formal proof of lowering correctness. Limits: 8192 source bytes, 64 AST depth, 1024 nodes, arity <=8, literal fold limit <=256, conservative estimated operation budget <=100000. The budget is an engineering check, not a formally verified runtime bound. Node/V8 and lowering remain trusted.
+
+Example: (fn (a b) (let s (add a b) (if (lt_u s a) -1 s)))
+
+## Corpus and methods
+
+15 pure integer tasks, independent handwritten oracles, disjoint public examples and holdout edge cross-product plus seeded random vectors. 11,559 holdout vectors in total (after excluding public examples); 23,118 checks for the two IR encodings. Some tasks use native Rust primitives such as saturating_add, wrapping_pow and reverse_bits; this intentionally allows the familiar-language baseline to benefit from its standard library. The WAT controls are flat and folded renderings of the same lowered AST, not optimal handwritten WAT. All representations checked against the same oracle, not simply compared against each other. Rust and WAT external reference checks in CI.
+
+## Reproduce
+
+    node --test experiments/e003/ir.test.mjs
+    node experiments/e003/evaluate.mjs e003-out
+    node experiments/e003/bench.mjs > e003-out/lowering.json
+    npm install --prefix experiments/e003 --ignore-scripts --no-audit --no-fund
+    node experiments/e003/verify-external.mjs e003-out
+    python3 -m pip install -r experiments/e003/requirements.txt
+    python3 experiments/e003/token_metrics.py e003-out
+
+The external runner executes only trusted repository reference sources. Do not feed model-generated WAT/Rust to it; isolated judge still required.
+
+## Local results (2026-12-05)
+
+Node 22.16.0, V8 12.4.254.21-node.26, AMD EPYC 9V74, Linux 6.18.64. Six tests passed including invalid syntax, signature/type/arity, scope, literal bounds, resource budget and full corpus. Both IR representations lower to identical bytes for each reference; all 23,118 disjoint holdout checks passed.
+
+15 reference solution sizes including newline: compact IR 868 bytes; JSON AST 1232 bytes; flat WAT 4366 bytes; idiomatic Rust 957 bytes. These are byte lengths only, not model token use. CI measures o200k_base and cl100k_base tokenization of verified reference solutions, including folded WAT. Actual models may choose different algorithms and need different prompts/repairs; no H2 conclusion from static tokenization.
+
+Warm parse + type/resource check + deterministic binary/text lowering + WebAssembly.validate, 50 warmup + 200 measured calls per task/format; pooled 3000 measurements per format. S-expression p50 0.015824 ms, p95 0.050506 ms, p99 0.168704 ms; JSON p50 0.013050 ms, p95 0.038418 ms, p99 0.160341 ms. Repeated inputs, no JIT instantiation or inference. Different semantic/complexity workloads can differ materially. CI repeats and uploads raw data.
+
+## Real agent trial protocol (E003b)
+
+Generate prompt or balanced randomized manifest (no model calls):
+
+    node experiments/e003/prompt.mjs pow_wrap air
+    node experiments/e003/trial-plan.mjs --models model-A,model-B --tasks mix,clamp_signed,sat_add_u,pow_wrap,nested_sum --reps 2 --seed 82623 > trial-plan.jsonl
+    node experiments/e003/evaluate.mjs judge pow_wrap sexpr candidate.air public
+    node experiments/e003/evaluate.mjs judge pow_wrap sexpr candidate.air holdout 123456
+
+The pilot is 80 independent model trials. Every model/format gets the same task and public examples; format-specific grammar instructions are necessarily different. Record exact provider/model/version/effort, sampling parameters, token limits, input/cached/output/reasoning tokens, latency, failures, retries and cost; reset context per trial; randomize order; equal repair budget (e.g. at most two repairs using only public diagnostics); final heldout result not shown until after trial. Keep references, oracle code and holdout seed out of model context; this public development corpus is not a permanent secret benchmark and must be complemented by fresh tasks/independent seeds. Score accepted fraction, total input+output+reasoning as actually billed (avoid double-counting), wall time and cost per accepted task including failures, with per-model paired comparisons and uncertainty. Compare new and familiar representations, not just output length. Use exact provider usage logs, not tiktoken as cost proxy. Record truncation/timeout and unsuccessful trials.
+
+IR judge supports public counterexamples or aggregate holdout pass/fail. For WAT/Rust candidate evaluation, first implement an isolated process/container runner with network disabled, no credentials/oracle access, memory/CPU/pid/time limits, strict result protocol and host-side expected result comparison. Do not execute arbitrary model code in the trusted reference CI. Model endpoint/credentials and independent inference trials unavailable in current environment; no actual trial has been run. Later expand to multi-function, arrays/strings/memory, effects and representative change tasks. Do not choose language until H2 evidence. E004 graph/cache design can be representation-agnostic.
