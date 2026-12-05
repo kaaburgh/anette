@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
+import {prepareExecutable} from '../e007/wasm.mjs';
 import {Conflict} from '../e006/durable.mjs';
 
 const POLICY='merkle-affine-proof-test-v1',MAX_NODES=10000,MAX_OBJECT=2*1024*1024;
@@ -24,9 +25,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
- constructor(root,{beforeCommit,receiptKey,receiptEpoch}={}){
+ constructor(root,{beforeCommit,beforeExecutable,receiptKey,receiptEpoch,executable=false}={}){
+  if(typeof executable!=='boolean')throw Error('invalid executable policy');this.#executable=executable;this.#policy=POLICY+(executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=executable?2:1;
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -37,8 +39,8 @@ export class MerkleProject{
     if(v===0){
      if(this.#db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)throw Error('unknown existing database');
      this.#db.exec("CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE objects (digest TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE revisions (generation INTEGER PRIMARY KEY CHECK(generation>0), root TEXT NOT NULL REFERENCES objects(digest), snapshot TEXT NOT NULL, previous_generation INTEGER REFERENCES revisions(generation), kind TEXT NOT NULL CHECK(kind IN ('bootstrap','publish','rollback')), source_generation INTEGER REFERENCES revisions(generation)); CREATE TABLE head (id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER REFERENCES revisions(generation)); INSERT INTO head VALUES(1,NULL); PRAGMA user_version=1;");
-     this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(POLICY);
-    }else if(v!==1||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==POLICY)throw Error('unsupported merkle policy/version');
+     if(schema===2)this.#db.exec('PRAGMA user_version=2;');this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(this.#policy);
+    }else if(v!==schema||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==this.#policy)throw Error('unsupported merkle policy/version');
     this.#db.exec('CREATE TABLE IF NOT EXISTS evidence (scope TEXT NOT NULL,kind TEXT NOT NULL,artifact TEXT NOT NULL,witness TEXT NOT NULL,mac TEXT NOT NULL,PRIMARY KEY(scope,kind,artifact,witness));');
     this.#db.exec('COMMIT');syncDir(dir);
     this.#receiptQuery=this.#db.prepare('SELECT scope,kind,artifact,witness,mac FROM evidence WHERE scope=? AND kind=? AND artifact=? AND witness=?');
@@ -60,9 +62,19 @@ export class MerkleProject{
   const value=JSON.parse(bytes.toString('utf8'));if(!Buffer.from(canonical(value)).equals(bytes))throw Error('noncanonical Merkle object');return value;
  }
  #root(root,pending){
-  const record=this.#read(root,pending);shape(record,['kind','policy','count','topology','tree']);
-  if(record.kind!=='manifest'||record.policy!==POLICY||!Number.isInteger(record.count)||record.count<1||record.count>MAX_NODES||!digest(record.topology)||!digest(record.tree))throw Error('invalid manifest root');
+  const record=this.#read(root,pending);shape(record,['kind','policy','count','topology','tree',...(this.#executable?['executable']:[])]);
+  if(record.kind!=='manifest'||record.policy!==this.#policy||(this.#executable&&!digest(record.executable))||!Number.isInteger(record.count)||record.count<1||record.count>MAX_NODES||!digest(record.topology)||!digest(record.tree))throw Error('invalid manifest root');
   return record;
+ }
+ #artifact(record,pending){
+  if(!this.#executable)throw Error('executable policy required');
+  const obj=this.#read(record.executable,pending);shape(obj,['kind','encoding','bytes','binaryDigest']);
+  if(obj.kind!=='executable'||obj.encoding!=='base64'||typeof obj.bytes!=='string'||!digest(obj.binaryDigest))throw Error('invalid executable object');
+  const bytes=Buffer.from(obj.bytes,'base64');if(bytes.toString('base64')!==obj.bytes||sha(bytes)!==obj.binaryDigest)throw Error('executable corruption');return bytes;
+ }
+ #prepareArtifact(records,pending){
+  this.#beforeExecutable?.();const bytes=prepareExecutable(records);
+  return this.#put({kind:'executable',encoding:'base64',bytes:Buffer.from(bytes).toString('base64'),binaryDigest:sha(bytes)},pending);
  }
  #info(root,pending){
   const record=this.#root(root,pending),t=this.#read(record.topology,pending);shape(t,['kind','ids']);
@@ -114,12 +126,17 @@ export class MerkleProject{
   try{this.#db.exec('BEGIN IMMEDIATE');try{this.#writeReceipts(receipts);this.#db.exec('COMMIT');}catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}}
   catch{this.#stats.receiptWriteFailures++;}
  }
- #replay(root,pending,expected,{useReceipts=true}={}){
-  this.#stats.replays++;const info=this.#info(root,pending),m=this.#manifest(info,pending),project=new ProofProject(m.nodes,{receiptAuthority:this.#authority}),c=project.bootstrap,receipts=[];
+ #verifyManifest(m,useReceipts){
+  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority}),c=project.bootstrap,receipts=[];
   for(const x of m.certificates)if(!useReceipts||!this.#lookupReceipt(project,c,x.id,'verify',x.certificate))this.#checkProof(project,c,x.id,x.certificate,receipts);
   for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
-  const revision=project.publish(c);if(expected!==undefined&&revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
-  return {info,project,revision,receipts};
+  const revision=project.publish(c);return {project,revision,receipts};
+ }
+ #replay(root,pending,expected,{useReceipts=true}={}){
+  this.#stats.replays++;const info=this.#info(root,pending),checked=this.#verifyManifest(this.#manifest(info,pending),useReceipts);
+  if(expected!==undefined&&checked.revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
+  if(this.#executable){this.#beforeExecutable?.();prepareExecutable(checked.project.exportVerified(checked.revision),this.#artifact(info.record,pending));}
+  return {info,...checked};
  }
  #seal(base,root,snapshot,kind,objects,cache){
   const h=Object.freeze({baseGeneration:base,root,snapshot});this.#candidates.set(h,{base,root,snapshot,kind,objects,cache});return h;
@@ -136,8 +153,12 @@ export class MerkleProject{
    const k=split(n);return this.#put({kind:'branch',count:n,left:build(lo,k),right:build(lo+k,n-k)},objects);
   };
   const topology=this.#put({kind:'topology',ids},objects),tree=build(0,ids.length);
-  const root=this.#put({kind:'manifest',policy:POLICY,count:ids.length,topology,tree},objects);
-  const checked=this.#replay(root,objects,undefined,{useReceipts:false});return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
+  const record={kind:'manifest',policy:this.#policy,count:ids.length,topology,tree};
+  this.#stats.replays++;
+  const checked=this.#verifyManifest(this.#manifest({record,ids},objects),false);
+  if(this.#executable)record.executable=this.#prepareArtifact(checked.project.exportVerified(checked.revision),objects);
+  const root=this.#put(record,objects);checked.info=this.#info(root,objects);
+  return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
  }
  #pinned(h){const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
  pin(g=this.head()){
@@ -145,10 +166,10 @@ export class MerkleProject{
   if(this.#warm?.info.root===row.root){
    // Verify root record; unchanged children are trusted immutable objects on the warm path.
    // Audit/restart verifies every referenced object. Warm execution uses in-memory checked data.
-   this.#root(row.root);checked=this.#warm;this.#stats.warmPins++;
+   const record=this.#root(row.root);if(this.#executable)this.#artifact(record);checked=this.#warm;this.#stats.warmPins++;
    if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
   }else{checked=this.#replay(row.root,undefined,row.snapshot);this.#persistCache(checked.receipts);}
-  this.#warm=checked;const pin=Object.freeze({generation:g,root:row.root,snapshot:row.snapshot});this.#pins.set(pin,checked);return pin;
+  this.#warm=checked;const pin=Object.freeze({generation:g,root:row.root,snapshot:row.snapshot,...(this.#executable?{executable:checked.info.record.executable}:{})});this.#pins.set(pin,checked);return pin;
  }
  exportManifest(pin){const p=this.#pinned(pin);return this.#manifest(this.#info(p.info.root));}
  audit(g=this.head()){const row=this.#row(g),checked=this.#replay(row.root,undefined,row.snapshot,{useReceipts:false});return {generation:g,root:checked.info.root,snapshot:checked.revision.snapshot.id};}
@@ -173,7 +194,9 @@ export class MerkleProject{
    const b=this.#branch(this.#read(h),n),k=split(n),left=changed.filter(i=>i<lo+k),right=changed.filter(i=>i>=lo+k);
    return this.#put({kind:'branch',count:n,left:update(b.left,lo,k,left),right:update(b.right,lo+k,n-k,right)},objects);
   };
-  const tree=update(info.record.tree,0,info.record.count,indices),record={...info.record,tree},root=this.#put(record,objects);
+  const tree=update(info.record.tree,0,info.record.count,indices),record={...info.record,tree};
+  if(this.#executable)record.executable=this.#prepareArtifact(p.project.exportReadyCandidate(candidate),objects);
+  const root=this.#put(record,objects);
   this.#stats.incrementalStages++;
   return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats});
  }
@@ -186,6 +209,7 @@ export class MerkleProject{
   return {ids:values.slice(0,limit),next:values.length>limit?values[limit-1]:null};
  }
  proposalDetails(candidate){const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats});}
+ executableArtifact(pin){const p=this.#pinned(pin);return this.#artifact(p.info.record);}
  run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  #commit(base,root,snapshot,kind,objects,source=null,receipts=[]){
   gen(base,true);const next=gen(base+1);let newObjects=0,newBytes=0;
@@ -198,12 +222,12 @@ export class MerkleProject{
     if(insert.run(id,bytes).changes===1){newObjects++;newBytes+=bytes.length;}
     else if(!Buffer.from(read.get(id).payload).equals(bytes))throw Error('Merkle object corruption '+id);
    }
-   this.#root(root);this.#writeReceipts(receipts);
+   const record=this.#root(root);if(this.#executable)this.#artifact(record);this.#writeReceipts(receipts);
    this.#db.prepare('INSERT INTO revisions(generation,root,snapshot,previous_generation,kind,source_generation) VALUES(?,?,?,?,?,?)').run(next,root,snapshot,base||null,kind,source);
    if(this.#db.prepare('UPDATE head SET generation=? WHERE id=1 AND generation IS ?').run(next,base||null).changes!==1)throw Error('head compare-and-swap failed');
    this.#beforeCommit?.();this.#db.exec('COMMIT');
    this.#stats.newObjects+=newObjects;this.#stats.newBytes+=newBytes;
-   return Object.freeze({generation:next,root,snapshot,newObjects,newBytes});
+   return Object.freeze({generation:next,root,snapshot,newObjects,newBytes,...(this.#executable?{executable:record.executable}:{})});
   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
  publish(candidate){

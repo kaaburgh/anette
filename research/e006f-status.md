@@ -1,0 +1,3 @@
+# E006f progress
+
+Integrated Merkle persistence, E005 evidence and E007 full release executable gate in opt-in v2 policy. Distinct from ungated benchmark; full release artifact still O(N). Tests and cumulative CI pending. Next: per-component executable CAS/translation receipts and incremental runtime materialization with bounded resource/call contracts; integrate memory-aware slice IR from PR #8, actual H2/H4 model trials. All PRs unmerged.
