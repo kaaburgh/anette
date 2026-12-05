@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
+import {SHARED_BACKEND} from '../e007j/shared.mjs';
 import {TYPED_BACKEND} from '../e007j/semantics.mjs';
 import {BACKEND,prepareComponents,runComponent,runTypedComponent,binaryDigest} from '../e006g/components.mjs';
 import {prepareExecutable} from '../e007/wasm.mjs';
@@ -27,10 +28,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
  constructor(root,{beforeCommit,beforeExecutable,receiptKey,receiptEpoch,executable=false}={}){
-  if(![false,true,'components','typed-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#typed=executable==='typed-components';this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=this.#typed?5:this.#components?3:this.#executable?2:1;
+  if(![false,true,'components','typed-components','typed-shared-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#shared=executable==='typed-shared-components';this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'');this.#beforeExecutable=beforeExecutable;const schema=this.#shared?6:this.#typed?5:this.#components?3:this.#executable?2:1;
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -144,7 +145,7 @@ export class MerkleProject{
   this.#stats.replays++;const info=this.#info(root,pending),manifest=this.#manifest(info,pending),checked=this.#verifyManifest(manifest,useReceipts);
   if(expected!==undefined&&checked.revision.snapshot.id!==expected)throw Error('snapshot identity mismatch');
   if(this.#executable){this.#beforeExecutable?.();prepareExecutable(checked.project.exportVerified(checked.revision),this.#artifact(info.record,pending));}
-  if(this.#components){this.#beforeExecutable?.();checked.runtime=prepareComponents({ids:info.ids,index:info.index,read:id=>checked.project.inspectPublished(checked.revision,id),load:(id,key)=>{const ref=manifest.artifacts.get(id);return {ref,bytes:this.#componentObject(ref,key,pending)};}}).tree;}
+  if(this.#components){this.#beforeExecutable?.();const result=prepareComponents({ids:info.ids,index:info.index,shared:this.#shared,read:id=>checked.project.inspectPublished(checked.revision,id),load:(id,key)=>{const ref=manifest.artifacts.get(id);return {ref,bytes:this.#componentObject(ref,key,pending)};}});checked.runtime=result.tree;checked.arena=result.arena;}
   return {info,...checked};
  }
  #seal(base,root,snapshot,kind,objects,cache){
@@ -160,7 +161,7 @@ export class MerkleProject{
   this.#stats.replays++;
   const checked=this.#verifyManifest({nodes:sorted,certificates:ids.map(id=>({id,certificate:certs.get(id)}))},false);
   let componentArtifacts;
-  if(this.#components){this.#beforeExecutable?.();const result=prepareComponents({ids,index:new Map(ids.map((id,i)=>[id,i])),read:id=>checked.project.inspectPublished(checked.revision,id),put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});checked.runtime=result.tree;componentArtifacts=result.artifacts;}
+  if(this.#components){this.#beforeExecutable?.();const result=prepareComponents({ids,index:new Map(ids.map((id,i)=>[id,i])),shared:this.#shared,read:id=>checked.project.inspectPublished(checked.revision,id),put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});checked.runtime=result.tree;checked.arena=result.arena;componentArtifacts=result.artifacts;}
   const build=(lo,n)=>{
    if(n===1){const leaf={kind:'leaf',node:sorted[lo],certificate:certs.get(ids[lo]),...(this.#components?{artifact:componentArtifacts.get(ids[lo])}:{})};this.#leaf(leaf,ids[lo]);return this.#put(leaf,objects);}
    const k=split(n);return this.#put({kind:'branch',count:n,left:build(lo,k),right:build(lo+k,n-k)},objects);
@@ -198,11 +199,11 @@ export class MerkleProject{
   for(const id of required){const i=info.index.get(id),l=replacements.get(i)??this.#lookup(info,i);this.#checkProof(p.project,candidate,id,l.certificate,receipts);}
   for(const id of p.project.pending(candidate).test)this.#checkTest(p.project,candidate,id,receipts);
   const remaining=p.project.pending(candidate);if(remaining.verify.length||remaining.test.length)throw Error('publication evidence missing');
-  const objects=new Map();let runtime,executableStats;
+  const objects=new Map();let runtime,arena,executableStats;
   if(this.#components){
    this.#beforeExecutable?.();
-   const result=prepareComponents({ids:info.ids,index:info.index,read:id=>p.project.inspectCandidate(candidate,id),base:p.runtime,affected:impact.test,put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});
-   runtime=result.tree;executableStats=result.stats;
+   const result=prepareComponents({ids:info.ids,index:info.index,read:id=>p.project.inspectCandidate(candidate,id),base:p.runtime,shared:this.#shared,arena:p.arena,affected:impact.test,put:(id,key,bytes)=>this.#putComponent(key,bytes,objects)});
+   runtime=result.tree;arena=result.arena;executableStats=result.stats;
    // Fixed interfaces/topology: any codegen change must be an edited leaf.
    for(const [id,ref] of result.artifacts){const i=info.index.get(id);if(!replacements.has(i))throw Error('unexpected nonlocal codegen change');replacements.get(i).artifact=ref;}
    for(const id of impact.codegen)if(!result.artifacts.has(id))throw Error('missing executable codegen change');
@@ -218,7 +219,7 @@ export class MerkleProject{
   if(this.#executable)record.executable=this.#prepareArtifact(p.project.exportReadyCandidate(candidate),objects);
   const root=this.#put(record,objects);
   this.#stats.incrementalStages++;
-  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats,runtime,executableStats});
+  return this.#seal(base.generation,root,candidate.snapshot.id,'publish',objects,{project:p.project,candidate,info:{...info,root,record},receipts,impact,stats,runtime,arena,executableStats});
  }
  inspect(pin,id){const p=this.#pinned(pin);return p.project.inspectPublished(p.revision,id);}
  listSymbols(pin,prefix='',limit=100,after=''){
@@ -258,7 +259,7 @@ export class MerkleProject{
   const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
    let checked=c.cache.checked;
-   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate),runtime:c.cache.runtime};
+   if(!checked)checked={info:c.cache.info,project:c.cache.project,revision:c.cache.project.publish(c.cache.candidate),runtime:c.cache.runtime,arena:c.cache.arena};
    if(checked.revision.snapshot.id!==c.snapshot)throw Error('local snapshot mismatch');
    this.#warm=checked;
   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
