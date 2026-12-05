@@ -1,5 +1,7 @@
 name: E005
 on:
+  push:
+    branches: ['experiment/e005-evidence']
   pull_request:
     paths: ['experiments/e005/**', 'experiments/e004/**', '.github/workflows/e005.yml']
   workflow_dispatch:
@@ -19,7 +21,8 @@ jobs:
           mkdir -p results
           (lscpu; uname -a; node -v) > results/environment.txt
           node experiments/e005/bench.mjs > results/e005-results.jsonl
-          node -e 'for(const l of require("fs").readFileSync("results/e005-results.jsonl","utf8").trim().split("
+          node experiments/e005/publish-bench.mjs > results/e005-publish.jsonl
+          node -e 'for(const l of ["results/e005-results.jsonl","results/e005-publish.jsonl"].map(f=>require("fs").readFileSync(f,"utf8").trim()).join("\n").split("
 ")){const v=JSON.parse(l);delete v.raw;console.log(JSON.stringify(v))}'
       - uses: actions/upload-artifact@v4
         if: always()
