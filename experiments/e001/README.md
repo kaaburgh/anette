@@ -31,3 +31,7 @@ Local run summary only; raw samples are produced by the command, and CI uploads 
 ## Limitations and gate
 
 Fixed pure i32-add operations only; no arbitrary Wasm, contracts, capabilities, resource budgets, persistent storage, thread concurrency, state migration, snapshot reclamation, authenticated candidate handles, publication generations (ABA after rollback), or production security. Single synchronous JS process; host dispatch per call may be expensive. Candidate handles are trusted internal values. Snapshot pinning is demonstrated across sequential activations, not concurrent execution. No true general V0–V2 verifier. Cache and snapshot storage grow unbounded. V8 is not the selected production engine. E001 mechanism demonstrated; CI/review pending. E002 must compare real backends, workload sizes, dispatch overhead, memory and tuned baselines.
+
+## Review correction (PR #17 prerequisite, H1 / E001)
+
+Rollback now accepts only previously activated snapshot IDs; staged candidates remain testable through explicit pins but cannot be published through rollback. Regression test covers both before activation and after a stale activation rejection. This does not address the documented trusted-handle or ABA limitations. Earlier timing results predate the change. CI rerun pending. No new runtime work beyond this review fix.

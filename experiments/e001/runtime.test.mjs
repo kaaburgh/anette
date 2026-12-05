@@ -22,3 +22,22 @@ test('i32 signed LEB and wrapping semantics',()=>{
   r.activate(r.stage({transform:2147483647,offset:1}));assert.equal(r.pin()(0),-2147483648);
   assert.throws(()=>r.pin()(1.5),/i32/);
 });
+
+test('rollback rejects a staged or stale never-published snapshot', () => {
+  const r = new Runtime();
+  const original = r.active;
+  const a = r.stage({transform: 2});
+  const b = r.stage({transform: 3});
+  assert.equal(r.pin(b.id)(5), 18); // staging can be tested, not published
+  assert.throws(() => r.rollback(b.id), /never published/);
+  assert.equal(r.active, original);
+  r.activate(a);
+  assert.throws(() => r.activate(b), /stale/);
+  assert.throws(() => r.rollback(b.id), /never published/);
+  assert.equal(r.active, a.id);
+  assert.equal(r.pin()(5), 17);
+  r.rollback(original);
+  assert.equal(r.pin()(5), 16);
+  r.rollback(a.id);
+  assert.equal(r.pin()(5), 17);
+});

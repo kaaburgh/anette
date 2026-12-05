@@ -22,7 +22,7 @@ function callerBytes() {
 const now=()=>performance.now();
 const validI32=x=>Number.isInteger(x)&&x>=-2147483648&&x<=2147483647;
 export class Runtime {
-  #snapshots=new Map(); #cache=new Map(); #active=0; #next=1; #caller; #counts={callerCompiles:0,leafCompiles:0,cacheHits:0};
+  #snapshots=new Map(); #published=new Set(); #cache=new Map(); #active=0; #next=1; #caller; #counts={callerCompiles:0,leafCompiles:0,cacheHits:0};
   constructor() {
     const mod=new WebAssembly.Module(callerBytes()); this.#counts.callerCompiles++;
     this.#caller=new WebAssembly.Instance(mod,{host:{dispatch:(id,slot,x)=>this.#snapshots.get(id)[slot](x)}}).exports.run;
@@ -54,8 +54,12 @@ export class Runtime {
   activate(candidate){
     if(!candidate||!this.#snapshots.has(candidate.id)||candidate.base!==this.#active) throw new Error('invalid or stale candidate');
     // Candidate handles are internal to this spike; not an authorization boundary.
+    this.#published.add(candidate.id);
     this.#active=candidate.id;
   }
-  rollback(id){if(!this.#snapshots.has(id))throw new Error('unknown snapshot');this.#active=id;}
+  rollback(id) {
+    if (!this.#published.has(id)) throw new Error('snapshot was never published');
+    this.#active = id;
+  }
   pin(id=this.#active){if(!this.#snapshots.has(id))throw new Error('unknown snapshot');return x=>{if(!validI32(x))throw new TypeError('expected i32');return this.#caller(id,x);};}
 }
