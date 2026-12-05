@@ -22,7 +22,7 @@ Example: (fn (a b) (let s (add a b) (if (lt_u s a) -1 s)))
     python3 -m pip install -r experiments/e003/requirements.txt
     python3 experiments/e003/token_metrics.py e003-out
 
-The external runner executes only trusted repository reference sources. Do not feed model-generated WAT/Rust to it; isolated judge still required.
+The external reference runner executes only trusted repository sources. Do not feed model-generated WAT/Rust to it. Use the separate candidate judge below.
 
 ## Local results (2026-12-05)
 
@@ -43,4 +43,14 @@ Generate prompt or balanced randomized manifest (no model calls):
 
 The pilot is 80 independent model trials. Every model/format gets the same task and public examples; format-specific grammar instructions are necessarily different. Record exact provider/model/version/effort, sampling parameters, token limits, input/cached/output/reasoning tokens, latency, failures, retries and cost; reset context per trial; randomize order; equal repair budget (e.g. at most two repairs using only public diagnostics); final heldout result not shown until after trial. Keep references, oracle code and holdout seed out of model context; this public development corpus is not a permanent secret benchmark and must be complemented by fresh tasks/independent seeds. Score accepted fraction, total input+output+reasoning as actually billed (avoid double-counting), wall time and cost per accepted task including failures, with per-model paired comparisons and uncertainty. Compare new and familiar representations, not just output length. Use exact provider usage logs, not tiktoken as cost proxy. Record truncation/timeout and unsuccessful trials.
 
-IR judge supports public counterexamples or aggregate holdout pass/fail. For WAT/Rust candidate evaluation, first implement an isolated process/container runner with network disabled, no credentials/oracle access, memory/CPU/pid/time limits, strict result protocol and host-side expected result comparison. Do not execute arbitrary model code in the trusted reference CI. Model endpoint/credentials and independent inference trials unavailable in current environment; no actual trial has been run. Later expand to multi-function, arrays/strings/memory, effects and representative change tasks. Do not choose language until H2 evidence. E004 graph/cache design can be representation-agnostic.
+IR judge supports public counterexamples or aggregate holdout pass/fail. A separate experimental Docker judge now supports all four formats; smoke tests in CI. The candidate container receives inputs, not expected answers or oracle code. Do not execute arbitrary model code in the trusted reference CI. Model endpoint/credentials and independent inference trials unavailable in current environment; no actual trial has been run. Later expand to multi-function, arrays/strings/memory, effects and representative change tasks. Do not choose language until H2 evidence. E004 graph/cache design can be representation-agnostic.
+
+## Candidate judge prototype
+
+    docker build -t anette-e003-judge:local experiments/e003
+    node experiments/e003/judge-candidate.mjs mix wat candidate.wat public
+    node experiments/e003/judge-candidate.mjs mix rust candidate.rs holdout 123456
+
+The container has no mounted host paths or oracle, no network, read-only root, non-root UID, dropped capabilities, no-new-privileges, memory/pid/CPU/time caps, writable size-limited /tmp. Host compares results and emits only public counterexamples. Wasm section and exported signature restrictions; Rust forbids unsafe, but Docker is not a formal safety proof or adequate sandbox for adversarial hostile code on a sensitive host. Run on a disposable no-secret worker; constraints on semantic effects and execution resource guarantees are incomplete. Local IR protocol smoke passed; Docker unavailable locally, CI smoke pending. Judge wall time includes container start and is not engine compilation latency. Toolchain version in container pinned to Rust 1.90.0 for pilot, distinguish from reference CI toolchain.
+
+First reference CI (run 47463691540) passed local IR tests, failed WABT readWasm on Node pooled Buffer (backing buffer larger than actual module). Exact-length Uint8Array copy added; rerun required.

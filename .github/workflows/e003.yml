@@ -36,3 +36,15 @@ jobs:
         with:
           name: e003-reference-evidence
           path: e003-out/
+  candidate-sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: |
+          node experiments/e003/evaluate.mjs e003-out
+          docker build -t anette-e003-judge:local experiments/e003
+          node experiments/e003/sandbox-smoke.mjs e003-out
