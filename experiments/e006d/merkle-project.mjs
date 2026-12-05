@@ -34,12 +34,12 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#state;#multi;#outbox;#effectClock;#beforeStateCommit;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();#completed=new WeakMap();#closed=false;#maxPins;#maxCandidates;
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#state;#multi;#outbox;#effectClock;#beforeStateCommit;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();#completed=new WeakMap();#closed=false;#maxPins;#maxCandidates;#maxEvidenceEntries;
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
- constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,beforeStateCommit,effectClock,receiptKey,receiptEpoch,maxPins,maxCandidates,executable=false}={}){
+ constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,beforeStateCommit,effectClock,receiptKey,receiptEpoch,maxPins,maxCandidates,maxEvidenceEntries,executable=false}={}){
   if(![false,true,'components','typed-components','typed-shared-components','typed-optimized-components','transactional-components','transactional-multi-components','transactional-outbox-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#outbox=executable==='transactional-outbox-components';this.#effectClock=effectClock;this.#multi=executable==='transactional-multi-components'||this.#outbox;this.#state=executable==='transactional-components'||this.#multi;this.#beforeStateCommit=beforeStateCommit;this.#optimized=executable==='typed-optimized-components'||this.#state;this.#shared=executable==='typed-shared-components'||this.#optimized;this.#beforeOptimize=beforeOptimize;this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'')+(this.#optimized?'+'+FUSED_BACKEND:'')+(this.#state?'+'+(this.#outbox?OUTBOX_POLICY:this.#multi?MULTI_POLICY:STATE_POLICY):'');this.#beforeExecutable=beforeExecutable;const schema=this.#outbox?12:this.#multi?11:this.#state?10:this.#optimized?9:this.#shared?8:this.#typed?7:this.#components?3:this.#executable?2:1;
-  for(const [name,value,max] of [['maxPins',maxPins,1024],['maxCandidates',maxCandidates,128]])if(value!==undefined&&(!Number.isInteger(value)||value<1||value>max))throw Error('invalid '+name);
-  this.#maxPins=maxPins;this.#maxCandidates=maxCandidates;
+  for(const [name,value,max] of [['maxPins',maxPins,1024],['maxCandidates',maxCandidates,128],['maxEvidenceEntries',maxEvidenceEntries,1000000]])if(value!==undefined&&(!Number.isInteger(value)||value<1||value>max))throw Error('invalid '+name);
+  this.#maxPins=maxPins;this.#maxCandidates=maxCandidates;this.#maxEvidenceEntries=maxEvidenceEntries;
   if(maxPins!==undefined)this.#pins=new Map();
   if(maxCandidates!==undefined)this.#candidates=new Map();
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
@@ -62,6 +62,7 @@ export class MerkleProject{
  }
  #ensureOpen(){if(this.#closed)throw new Rejected('closed','project closed');}
  #capacity(kind){this.#ensureOpen();const map=kind==='pin'?this.#pins:this.#candidates,limit=kind==='pin'?this.#maxPins:this.#maxCandidates;if(limit!==undefined&&map.size>=limit)throw new Rejected('resource',kind+' handle limit reached');}
+ evidenceUsage(pin){return this.#pinned(pin).project.evidenceUsage;}
  resourceUsage(){return {closed:this.#closed,pins:this.#maxPins===undefined?null:this.#pins.size,maxPins:this.#maxPins??null,candidates:this.#maxCandidates===undefined?null:this.#candidates.size,maxCandidates:this.#maxCandidates??null};}
  releasePin(pin){this.#ensureOpen();if(!this.#pins.delete(pin))throw Error('unknown pinned revision');return true;}
  discardCandidate(candidate){this.#ensureOpen();if(!this.#candidates.delete(candidate))throw Error('unknown candidate');return true;}
@@ -145,7 +146,7 @@ export class MerkleProject{
   catch{this.#stats.receiptWriteFailures++;}
  }
  #verifyManifest(m,useReceipts){
-  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority,typedMemory:this.#typed}),c=project.bootstrap,receipts=[];
+  const project=new ProofProject(m.nodes,{receiptAuthority:this.#authority,typedMemory:this.#typed,maxEvidenceEntries:this.#maxEvidenceEntries}),c=project.bootstrap,receipts=[];
   for(const x of m.certificates)if(!useReceipts||!this.#lookupReceipt(project,c,x.id,'verify',x.certificate))this.#checkProof(project,c,x.id,x.certificate,receipts);
   for(const n of m.nodes)if(!useReceipts||!this.#lookupReceipt(project,c,n.id,'test'))this.#checkTest(project,c,n.id,receipts);
   const revision=project.publish(c);return {project,revision,receipts};
