@@ -44,3 +44,23 @@ Evidence below is as reported by each PR from GitHub Actions runs (Node 22.16, h
 ## Next
 
 E000 baseline agent-loop breakdown, then E003b model trials, per research/plan.md "Current priority".
+
+## Continuation after PR #17 (owner-directed research session)
+
+The infrastructure freeze is being followed as the working direction; PR #17 is still unmerged and the proposed thresholds are not separately confirmed. Later infrastructure PRs #18/#20 are also parked; #19 is a CPU pipeline smoke only (12/12 trials completed, 0/12 strict public acceptance, envelope/truncation confounds), not H2 evidence. No new runtime or IR features.
+
+Review prerequisite fixes:
+- #1: published-only rollback regression test; CI 47532245857 (5/5).
+- #2: explicit eager/lazy V8, exact original Cargo.lock committed, full CI 47532728701 succeeded; at 1000/100 same-run engine ready p50 eager .434 ms, lazy .209, Winch 4.834, Cranelift 6.023. Raw corrected data committed in #2. The native job has different runner; preparation-only, not an agent speedup.
+- #3: bounded Wasm/Rust execution, timeout classified for repair, separated usage and extra seeded holdout probes, optional single-fence adapter retaining raw output. CI 47532713850 (14/14 reference tests and actual Docker timeout/repair/mock smoke). CPU #19 is not accepted as gate evidence.
+- #4: batch Merkle path hashing, retained differential oracle, CI 47532256851 (16/16); 3k-chain update 107.766 vs full rebuild 121.941 ms on same runner; no further graph work.
+- E000 corpus preparation: pinned existing semver/ufo, 20 tasks with independent controls. Both language jobs passed CI 47534090571: all 20 tasks validated with negative/positive controls, upstream baseline checks and reference feature/refactor suites. Initial Rust negative-control failure for r05 was corrected by adding a discriminating case. Raw evidence and exact dependency locks archived in experiments/e000/results/. No E000 model data collected. E003b also awaits owner decisions and representative model access. No merge authorization assumed.
+
+- Raw prerequisite evidence for #1/#3/#4/#19 is archived in experiments/e001, e003 and e004 results directories on this branch, with runner-verified Git blob hashes. E002 evidence lives on #2. Historical artifacts are kept separate from later corrected runs. No merge or paid inference performed.
+
+## Checkpoint: prerequisites completed; owner decisions block data collection
+
+- #3 additionally has paired task-cluster bootstrap analysis (5,000 deterministic draws, input + output per accepted task, best Rust/WAT baseline per draw, acceptance-delta interval and explicit undefined draws). CI 47534215728: 18/18 tests and candidate-sandbox job passed. No model data implied by mock tests.
+- E002 final committed-lock rerun CI 47533239149 passed. #1–#4 remain open for review and owner-authorized merge; #17 remains open. E000 corpus PR #21 is stacked directly on #17, not the parked infrastructure chain.
+- At minimum the proposed E003b gate entails 15 tasks × 4 representations × 3 repetitions × 2 families = 360 candidate trials (up to 1,080 inference calls if two repairs are approved); E000 entails 20 tasks × 3 repetitions × 2 families = 120 agent runs. Additional task sets, retries or model families increase those numbers. No paid calls made. Confirm models, fixed budgets, secret holdout seed handling and thresholds before execution. Use an existing agent harness with isolated acceptance for E000, not a new framework. Public task fixtures are a pilot; medium-project sensitivity and fresh independent private cases remain outstanding.
+- Decision gates still undecided. Do not resume runtime or custom-IR extensions on the strength of CI or static token counts.

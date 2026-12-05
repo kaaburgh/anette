@@ -1,0 +1,81 @@
+name: E000 corpus preflight
+on:
+  push:
+    branches: ['experiment/e000-agent-baseline-corpus']
+    paths: ['experiments/e000/corpus.json', 'experiments/e000/preflight.mjs', '.github/workflows/e000.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dtolnay/semver
+          ref: 280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe
+          path: upstream-rust
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: |
+          set -euo pipefail
+          mkdir -p preflight-results
+          (lscpu; uname -a; node -v; rustc -Vv; cargo -V) > preflight-results/environment.txt
+          (cd upstream-rust && cargo generate-lockfile && cargo metadata --locked --format-version 1 > ../preflight-results/cargo-metadata.json)
+          cp upstream-rust/Cargo.lock preflight-results/Cargo.lock
+          node experiments/e000/preflight.mjs rust upstream-rust preflight-results/preflight.jsonl
+      - name: Emit exact preflight evidence for archival
+        run: |
+          set -euo pipefail
+          tar -czf preflight.tar.gz -C preflight-results .
+          echo "ARCHIVE_GIT_SHA:$(git hash-object preflight.tar.gz)"
+          base64 -w 3000 preflight.tar.gz | sed 's/^/ARCHIVE_B64:/'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e000-rust-preflight
+          path: preflight-results/
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: unjs/ufo
+          ref: f06c800d0c59f2a4a1b9ba65eb6cb61a84419be6
+          path: upstream-ts
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+          run_install: false
+      - run: |
+          set -euo pipefail
+          mkdir -p preflight-results
+          (lscpu; uname -a; node -v; pnpm -v) > preflight-results/environment.txt
+          (cd upstream-ts && pnpm install --frozen-lockfile && pnpm list --depth 0 --json > ../preflight-results/dependencies.json)
+          cp upstream-ts/pnpm-lock.yaml preflight-results/pnpm-lock.yaml
+          node experiments/e000/preflight.mjs typescript upstream-ts preflight-results/preflight.jsonl
+      - name: Emit exact preflight evidence for archival
+        run: |
+          set -euo pipefail
+          tar -czf preflight.tar.gz -C preflight-results .
+          echo "ARCHIVE_GIT_SHA:$(git hash-object preflight.tar.gz)"
+          base64 -w 3000 preflight.tar.gz | sed 's/^/ARCHIVE_B64:/'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e000-typescript-preflight
+          path: preflight-results/

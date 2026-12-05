@@ -1,0 +1,36 @@
+# E000 — Conventional agent edit-loop baseline (preparation)
+
+**Gate served:** E000 / H1, H2 and H4. Measure the share of real agent time and cost spent on familiar-language preparation (build/type-check/test/activation), before deciding whether runtime engineering or a new representation is worthwhile. This is task preparation only, not a measured agent-loop result. It does not authorize or modify the proposed decision thresholds in PR #17.
+
+## Corpus
+
+20 independent small changes, ten per language, with 10 seeded regression repairs, 6 features and 4 behavior-preserving refactors. Exact pinned existing projects:
+
+- Rust: [dtolnay/semver](https://github.com/dtolnay/semver/tree/280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe) 1.0.28 (MIT OR Apache-2.0), Cargo debug/incremental.
+- TypeScript: [unjs/ufo](https://github.com/unjs/ufo/tree/f06c800d0c59f2a4a1b9ba65eb6cb61a84419be6) 1.6.4 (MIT), pinned pnpm lock, tsc plus Vitest.
+
+No upstream source is vendored; fixture patches only. `corpus.json` contains exact upstream anchors, seeded variant (for bug fixes), independent acceptance tests, public task descriptions, and reference positive controls. It is trusted experiment data, not a file the model may read. The corpus is public and deliberately small: model memorization/contamination and underestimation of build latency are limitations. Test/reference code must remain outside candidate workspaces. Fresh private task instances and independent acceptance tests should supplement these pilot tasks before a definitive gate decision. A medium Rust-project sensitivity experiment remains outstanding.
+
+Preflight checks pristine revision, upstream baseline tests, exact anchor, negative control, positive control, original source restoration, and upstream suite for each reference feature/refactor. For refactors the behavior tests pass on the original code while a task-specific structural requirement fails; the reference must satisfy both. The structural checks are deliberately narrow syntactic proxies, not general proof of absence of allocations/recursion. Baseline commands and hidden test commands are recorded. Negative and positive controls use trusted handwritten code, not LLM output; timings are setup diagnostics only.
+
+## Model trial protocol (proposed; no gate trial yet)
+
+1. Owner confirms PR #17 decision thresholds and a model endpoint/cost ceiling. Use the same at least two model families as E003b. Keep model version and inference settings fixed per family. No small CPU smoke as gate evidence. Pre-register total model-call/repair and wall-time budgets; record provider-reported input/output/cached/reasoning usage, cost rates, failures and interruptions.
+2. Use an existing agent harness with file/terminal tools on disposable no-secret workers, not a new agent SDK. Every trial starts at the same pinned upstream revision plus its single seeded change (if any), fresh agent context, no hidden tests/reference or other task solutions. Prepare dependencies and warm build cache from the pristine source, outside the measured interval; record warm and cold preparation separately. Randomize all 20 tasks within each of at least three complete repetition blocks per model. Keep a fixed harness/version and same tools for both languages. No hidden oracle feedback during repair.
+3. Measured interval starts when the task prompt is available to the agent and ends after the final public check/decision; separately measure independent hidden acceptance once, without returning results to the agent. Report both task wall time with final acceptance and agent-loop wall time without it, and disclose which denominator is used for S. Log model request start/end and usage; classify tool wall time as context/read/search, write/edit, build/type-check, public test, activation if applicable, and other. A command that combines phases (e.g. cargo test) counts once under preparation; no subtraction of nested durations. For concurrent calls, use union of intervals rather than sum. Idle harness/repair overhead is residual. Pre-register that S uses all preparation intervals (including failed compile/test attempts) divided by total wall time including final acceptance, for accepted trials only; also report unsuccessful trials and total cost/tokens/time per accepted change across all attempted trials.
+4. Acceptance requires upstream suite/type-check and independent task test (plus declared structural requirement when applicable), unchanged test/build/dependency policy, and no unrelated edits. Run hidden tests in a separate trusted judge on a candidate snapshot; do not make test source or reference patches available to the model. Record checksums/diff, failure reason, exit codes, exact model and environment; do not retry an uncertain paid request automatically.
+5. Compute median S separately by language and model, pooled by language with equal task/repetition weighting only if pooling was predeclared; show distributions and success fractions. Use the PR #17 thresholds only after owner confirmation. E003b is a different experiment: new IR vs source must be decided on equivalent representation tasks, not by comparing absolute tokens on these different project changes. E000 estimates the conventional edit-loop breakdown and baseline cost, not the comparative efficacy of IR.
+
+Small projects deliberately understate preparation latency; medium Rust sensitivity remains required before generalizing. User's real workloads may differ substantially.
+
+## Reproduce preflight
+
+The CI workflow checks out the two pinned upstream repositories in disposable runners, generates a Cargo.lock once for Rust, and installs the pinned TypeScript lock. It runs `node experiments/e000/preflight.mjs rust PATH OUTPUT.jsonl` or `typescript` after dependencies are installed. The actual dependency lock, environment, and preflight output are retained as artifacts; archive small raw evidence in the repo. No inference, API credentials, new language, backend, or infrastructure. 
+
+## Preflight result (2026-12-05)
+
+[CI 47534090571](https://github.com/kaaburgh/anette/actions/runs/47534090571) passed both jobs: 10 Rust and 10 TypeScript tasks. The first run exposed an insufficient negative control for r05 (the mutated comparator still rejected 0.8.0 for another reason); adding 0.8.13 distinguishes it. Raw JSONL, environment, dependency metadata and locks are preserved in `results/preflight-{rust,typescript}-47534090571.tar.gz`. They are setup/fixture evidence, not agent-loop observations. The existing harness and isolated acceptance procedure must be selected before real trials; these public fixtures cannot establish uncontaminated generalization.
+
+## Minimum planned sample and blocking inputs
+
+E000: 20 tasks × 3 repetitions × 2 model families = 120 agent runs. E003b: 15 tasks × 4 representations × 3 repetitions × 2 families = 360 candidate trials; with two repairs, up to 1,080 model calls. Neither quantity is a spending limit: pre-register each model's per-call and cumulative token/cost ceiling, harness, repair limit and wall-time cap. Use a secret per-experiment holdout seed for E003b, never the public smoke seed. Final model selection and threshold confirmation remain owner decisions under PR #17. Do not run these plans using the tiny CPU smoke model as gate evidence.
