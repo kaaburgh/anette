@@ -66,7 +66,7 @@ export function auditStateLedger(db,policy,read){
  }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
 }
 export class StateSession{
- #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;
+ #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;#closed=false;
  constructor(db,policy,grants,{head,checkPin,execute,beforeCommit}){
   this.#db=db;this.#policy=policy;this.#head=head;this.#checkPin=checkPin;this.#execute=execute;this.#beforeCommit=beforeCommit;
   shape(grants,['read','invoke']);
@@ -75,12 +75,16 @@ export class StateSession{
   if(reads.size!==grants.read.length||invokes.size!==grants.invoke.length||[...reads].some(id=>!policy.cells.some(c=>c.id===id))||[...invokes].some(id=>!policy.operations.some(o=>o.id===id)))throw Error('unknown or duplicate capability');
   this.#grants={reads,invokes};Object.freeze(this);
  }
+ close(){this.#closed=true;}
+ #ensureOpen(){if(this.#closed)fail('closed','state session closed');}
  read(id){
+  this.#ensureOpen();
   if(!this.#grants.reads.has(id))fail('forbidden','state read not granted');
   const r=this.#db.prepare('SELECT c.id,c.value,c.version,h.generation FROM state_cells c CROSS JOIN head h WHERE c.id=? AND h.id=1').get(id);
   const c=this.#policy.cells.find(c=>c.id===id);if(!r||!i32(r.value)||r.value<c.min||r.value>c.max||!safeVersion(r.version))throw Error('invalid persisted state');return {...r};
  }
  invoke(pin,request){
+  this.#ensureOpen();
   // The host gives the session explicit operation authority. No arbitrary cell
   // address, raw transition function, SQL, external callback or effect is accepted.
   shape(request,['requestId','operation','expectedVersion','param']);

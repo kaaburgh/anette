@@ -24,44 +24,46 @@ export function contextPackage(project,pin,id){
  return {generation:pin.generation,snapshot:pin.snapshot,digest,payload,bytes:Buffer.byteLength(serialized)};
 }
 export class AgentSession{
- #project;#pending=new Map();#allowPublish;
+ #project;#pending=new Map();#allowPublish;#closed=false;
  constructor(project,{allowPublish=false,maxCandidates=32}={}){
   if(!(project instanceof MerkleProject))throw Error('trusted MerkleProject required');
   if(!Number.isInteger(maxCandidates)||maxCandidates<1||maxCandidates>128)throw Error('invalid candidate limit');
   this.#project=project;this.#allowPublish=allowPublish===true;this.maxCandidates=maxCandidates;Object.freeze(this);
  }
- #pin(params){return this.#project.pin(own(params,'generation')?generation(params.generation):this.#project.head());}
+ #ensureOpen(){if(this.#closed)throw new Rejected('closed','agent session closed');}
+ #withPin(params,fn){const pin=this.#project.pin(own(params,'generation')?generation(params.generation):this.#project.head());try{return fn(pin);}finally{this.#project.releasePin(pin);}}
+ close(){if(this.#closed)return;this.#closed=true;for(const c of this.#pending.values()){try{this.#project.discardCandidate(c);}catch{}}this.#pending.clear();}
  #candidate(token){if(typeof token!=='string'||!this.#pending.has(token))throw Error('unknown proposal');return this.#pending.get(token);}
  // Trusted embedding host may explicitly approve, even when the agent protocol cannot publish.
  publishApproved(token,expectedGeneration){
-  const c=this.#candidate(token);generation(expectedGeneration);
+  this.#ensureOpen();const c=this.#candidate(token);generation(expectedGeneration);
   if(c.baseGeneration!==expectedGeneration)throw new Conflict(expectedGeneration,this.#project.head());
   const r=this.#project.publish(c);this.#pending.delete(token);return r;
  }
  #dispatch(method,params){
   switch(method){
-   case 'head':{shape(params,[]);const pin=this.#pin(params);return {generation:pin.generation,root:pin.root,snapshot:pin.snapshot};}
-   case 'search':{shape(params,[],['generation','prefix','limit','after']);const pin=this.#pin(params);return {generation:pin.generation,...this.#project.listSymbols(pin,params.prefix??'',params.limit??50,params.after??'')};}
-   case 'inspect':{shape(params,['symbol'],['generation']);const pin=this.#pin(params);return {generation:pin.generation,snapshot:pin.snapshot,...this.#project.inspect(pin,symbol(params.symbol))};}
-   case 'context':{shape(params,['symbol'],['generation']);return contextPackage(this.#project,this.#pin(params),symbol(params.symbol));}
-   case 'run':{shape(params,['symbol','args'],['generation']);if(!Array.isArray(params.args)||params.args.length>8)throw Error('invalid arguments');const pin=this.#pin(params);return {generation:pin.generation,value:this.#project.run(pin,symbol(params.symbol),params.args)};}
+   case 'head':{shape(params,[]);return this.#withPin(params,pin=>({generation:pin.generation,root:pin.root,snapshot:pin.snapshot}));}
+   case 'search':{shape(params,[],['generation','prefix','limit','after']);return this.#withPin(params,pin=>({generation:pin.generation,...this.#project.listSymbols(pin,params.prefix??'',params.limit??50,params.after??'')}));}
+   case 'inspect':{shape(params,['symbol'],['generation']);return this.#withPin(params,pin=>({generation:pin.generation,snapshot:pin.snapshot,...this.#project.inspect(pin,symbol(params.symbol))}));}
+   case 'context':{shape(params,['symbol'],['generation']);return this.#withPin(params,pin=>contextPackage(this.#project,pin,symbol(params.symbol)));}
+   case 'run':{shape(params,['symbol','args'],['generation']);if(!Array.isArray(params.args)||params.args.length>8)throw Error('invalid arguments');return this.#withPin(params,pin=>({generation:pin.generation,value:this.#project.run(pin,symbol(params.symbol),params.args)}));}
    case 'propose':{
     shape(params,['baseGeneration','edits']);const base=generation(params.baseGeneration),head=this.#project.head();
     if(base!==head)throw new Conflict(base,head);
     if(this.#pending.size>=this.maxCandidates)throw Error('proposal limit; discard previous proposal');
     if(!Array.isArray(params.edits)||params.edits.length<1||params.edits.length>16)throw Error('invalid edit count');
     for(const e of params.edits){shape(e,['id','implementation','certificate']);symbol(e.id);}
-    const c=this.#project.stage(this.#project.pin(base),params.edits),token=randomUUID(),details=this.#project.proposalDetails(c);
-    this.#pending.set(token,c);return {proposal:token,status:'verified_and_tested',baseGeneration:base,root:c.root,snapshot:c.snapshot,...details};
+    const c=this.#withPin({generation:base},pin=>this.#project.stage(pin,params.edits));
+    try{const token=randomUUID(),details=this.#project.proposalDetails(c);this.#pending.set(token,c);return {proposal:token,status:'verified_and_tested',baseGeneration:base,root:c.root,snapshot:c.snapshot,...details};}catch(e){this.#project.discardCandidate(c);throw e;}
    }
-   case 'discard':{shape(params,['proposal']);this.#candidate(params.proposal);this.#pending.delete(params.proposal);return {discarded:true};}
+   case 'discard':{shape(params,['proposal']);this.#project.discardCandidate(this.#candidate(params.proposal));this.#pending.delete(params.proposal);return {discarded:true};}
    case 'publish':{shape(params,['proposal','expectedGeneration']);if(!this.#allowPublish){const e=Error('publication requires trusted operator approval');e.code='forbidden';throw e;}return this.publishApproved(params.proposal,params.expectedGeneration);}
    default:{const e=Error('unknown method');e.code='method_not_found';throw e;}
   }
  }
  dispatch(request){
   const id=request?.id;if(!(typeof id==='string'&&id.length<=128)&&!Number.isSafeInteger(id))return {id:null,error:{code:'invalid_request',message:'request id required'}};
-  try{shape(request,['id','method','params']);if(typeof request.method!=='string')throw Error('invalid method');return {id,result:this.#dispatch(request.method,request.params)};}
+  try{this.#ensureOpen();shape(request,['id','method','params']);if(typeof request.method!=='string')throw Error('invalid method');return {id,result:this.#dispatch(request.method,request.params)};}
   catch(e){
    if(e instanceof Conflict)return {id,error:{code:'conflict',message:e.message,expected:e.expected,actual:e.actual}};
    if(e instanceof Rejected)return {id,error:{code:e.code,message:e.message.slice(0,2000)}};
