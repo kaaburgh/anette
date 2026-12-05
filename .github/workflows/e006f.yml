@@ -16,3 +16,13 @@ jobs:
         with:
           node-version: '22.16.0'
       - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs experiments/e007/*.test.mjs experiments/e006d/*.test.mjs experiments/e004h4/*.test.mjs experiments/e006f/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e006f/bench.mjs > results/gate.jsonl
+          python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for l in open("results/gate.jsonl") if l.strip()]'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e006f-gate-evidence
+          path: results/
