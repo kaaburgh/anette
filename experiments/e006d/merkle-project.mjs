@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
-import {STATE_POLICY,validateStatePolicy,createStateSchema,initializeState,auditState,StateSession} from '../e008a/state.mjs';
+import {STATE_POLICY,validateStatePolicy,createStateSchema,initializeState,auditState,auditStateLedger,StateSession} from '../e008a/state.mjs';
 import {FUSED_BACKEND} from '../e007j/fused.mjs';
 import {prepareOptimized} from '../e007q/optimized.mjs';
 import {SHARED_BACKEND} from '../e007j/shared.mjs';
@@ -271,6 +271,7 @@ export class MerkleProject{
  runTyped(pin,id,input,param){const p=this.#pinned(pin);if(!this.#typed)throw Error('typed component policy required');return runTypedComponent(p.runtime,p.info.index,p.info.ids.length,id,input,param);}
  optimizedArtifact(pin,id){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);if(!e)return null;return {key:e.key,ref:e.ref,bytes:this.#optimizedObject(e.ref,e.key)};}
  runOptimized(pin,id,input,param){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);return e?e.run(input,param):this.runTyped(pin,id,input,param);}
+ auditState(pin){if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin);return auditStateLedger(this.#db,p.statePolicy,id=>p.project.inspectPublished(p.revision,id).node);}
  stateSession(pin,grants){
   if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin),policyRef=p.info.record.statePolicy;
   return new StateSession(this.#db,p.statePolicy,grants,{head:()=>this.head(),checkPin:h=>{

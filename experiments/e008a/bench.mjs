@@ -1,0 +1,15 @@
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {MerkleProject} from '../e006d/merkle-project.mjs';import {fixture,req,edit} from './fixture.mjs';import {fixture as affine} from '../e006/fixtures.mjs';
+const median=a=>[...a].sort((a,b)=>a-b)[Math.floor((a.length-1)/2)];
+for(const n of [100,1000,10000]){
+ const r=fs.mkdtempSync(path.join(os.tmpdir(),'anette-state-bench-'));let p;
+ try{const f=fixture(),a=affine(n-f.nodes.length);p=new MerkleProject(r,{executable:'transactional-components'});p.publish(p.bootstrap([...f.nodes,...a.nodes],[...f.certificates,...a.certificates],f.policy));
+  let pin=p.pin(),s=p.stateSession(pin,{read:['counter'],invoke:['inc','dec']}),raw=[],retry=[];
+  for(let i=0;i<110;i++){
+   const request=req('r'+i,i,1,i%2?'dec':'inc'),start=performance.now(),v=s.invoke(pin,request),end=performance.now();if(v.version!==i+1||v.value!==(i%2?0:1))throw Error('state mismatch');
+   const t=performance.now(),replayed=s.invoke(pin,request),t2=performance.now();if(!replayed.replayed||replayed.version!==v.version)throw Error('retry mismatch');if(i>=10){raw.push(end-start);retry.push(t2-t);}
+  }
+  const auditStart=performance.now(),audit=p.auditState(pin),auditMs=performance.now()-auditStart;if(audit.receipts!==110)throw Error('audit mismatch');
+  const t=performance.now(),c=p.stage(pin,[edit(1)]);p.publish(c);const editMs=performance.now()-t;pin=p.pin();if(s.read('counter').version!==110)throw Error('lost state');
+  console.log(JSON.stringify({n,cpu:os.cpus()[0].model,invokeP50Ms:median(raw),retryP50Ms:median(retry),auditMs,editMs,raw,retry}));
+ }finally{p?.close();fs.rmSync(r,{recursive:true,force:true});}
+}

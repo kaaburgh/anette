@@ -38,9 +38,7 @@ export function initializeState(db,policy){
  for(const c of policy.cells)insert.run(c.id,c.initial);
 }
 export function auditState(db,policy){
- // Mutable state is not a code revision. Check the append-only per-cell receipt
- // chain and replay exact operation semantics through the supplied audit callback
- // separately if requested; this structural audit is not hostile DB authentication.
+ // Cheap cold-pin check. Full append-only receipt-chain audit is explicit below.
  const rows=db.prepare('SELECT id,value,version FROM state_cells ORDER BY id').all();
  if(rows.length!==policy.cells.length)throw Error('state cell set mismatch');
  for(let i=0;i<rows.length;i++){
@@ -48,6 +46,24 @@ export function auditState(db,policy){
   if(r.id!==c.id||!i32(r.value)||r.value<c.min||r.value>c.max||!safeVersion(r.version))throw Error('state invariant violation');
  }
  return rows.map(r=>({...r}));
+}
+export function auditStateLedger(db,policy,read){
+ db.exec('BEGIN');
+ try{
+  const current=auditState(db,policy),ops=new Map(policy.operations.map(o=>[o.id,o])),specs=new Map(policy.operations.map(o=>{const n=read(o.transition);return [o.id,readContract(n.interface,n.contract)];}));
+  const last=new Map(policy.cells.map(c=>[c.id,{value:c.initial,version:0}]));
+  let receipts=0;
+  for(const r of db.prepare('SELECT s.*,r.generation AS known_generation FROM state_receipts s LEFT JOIN revisions r ON r.generation=s.generation ORDER BY s.cell,s.new_version').iterate()){
+   const op=ops.get(r.operation),prev=last.get(r.cell),spec=specs.get(r.operation);
+   if(!op||op.cell!==r.cell||!prev||!validId(r.request_id)||!safeVersion(r.generation)||r.generation<1||r.known_generation!==r.generation||r.expected_version!==prev.version||r.new_version!==prev.version+1||!safeVersion(r.new_version)||r.old_value!==prev.value||!i32(r.param)||!i32(r.new_value))throw Error('state receipt chain mismatch');
+   const args=[r.old_value,r.param];if(args.some((x,i)=>x<spec.inputs[i][0]||x>spec.inputs[i][1]))throw Error('state receipt precondition mismatch');
+   const expected=spec.affine[0]+spec.affine[1]*BigInt(args[0])+spec.affine[2]*BigInt(args[1]);
+   if(expected!==BigInt(r.new_value))throw Error('state receipt functional mismatch');
+   last.set(r.cell,{value:r.new_value,version:r.new_version});receipts++;
+  }
+  for(const r of current){const prev=last.get(r.id);if(r.value!==prev.value||r.version!==prev.version)throw Error('state head/receipt chain mismatch');}
+  db.exec('COMMIT');return {cells:current,receipts};
+ }catch(e){try{db.exec('ROLLBACK');}catch{}throw e;}
 }
 export class StateSession{
  #db;#policy;#grants;#head;#checkPin;#execute;#beforeCommit;
@@ -62,7 +78,7 @@ export class StateSession{
  read(id){
   if(!this.#grants.reads.has(id))fail('forbidden','state read not granted');
   const r=this.#db.prepare('SELECT c.id,c.value,c.version,h.generation FROM state_cells c CROSS JOIN head h WHERE c.id=? AND h.id=1').get(id);
-  if(!r)throw Error('missing state cell');return {...r};
+  const c=this.#policy.cells.find(c=>c.id===id);if(!r||!i32(r.value)||r.value<c.min||r.value>c.max||!safeVersion(r.version))throw Error('invalid persisted state');return {...r};
  }
  invoke(pin,request){
   // The host gives the session explicit operation authority. No arbitrary cell

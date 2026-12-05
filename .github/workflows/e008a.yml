@@ -1,0 +1,28 @@
+name: E008a
+on:
+  push:
+    branches: ['experiment/e008a-transactional-state']
+  pull_request:
+    paths: ['experiments/e008a/**', '.github/workflows/e008a.yml']
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs experiments/e007/*.test.mjs experiments/e006d/*.test.mjs experiments/e004h4/*.test.mjs experiments/e006f/*.test.mjs experiments/e006g/*.test.mjs experiments/e007f/*.test.mjs experiments/e007j/*.test.mjs experiments/e007q/*.test.mjs experiments/e008a/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e008a/bench.mjs > results/state.jsonl
+          python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k not in ("raw","retry")})) for l in open("results/state.jsonl") if l.strip()]'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e008a-evidence
+          path: results/
