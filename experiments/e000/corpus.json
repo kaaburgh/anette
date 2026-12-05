@@ -1,0 +1,326 @@
+{
+  "version": 1,
+  "projects": {
+    "rust": {
+      "repository": "dtolnay/semver",
+      "revision": "280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe",
+      "language": "Rust",
+      "license": "MIT OR Apache-2.0",
+      "testFile": "tests/anette_acceptance.rs",
+      "baselineCommands": [
+        [
+          "cargo",
+          "test",
+          "--locked"
+        ]
+      ],
+      "publicCommands": [
+        [
+          "cargo",
+          "build",
+          "--locked"
+        ],
+        [
+          "cargo",
+          "test",
+          "--locked"
+        ]
+      ],
+      "acceptanceCommand": [
+        "cargo",
+        "test",
+        "--locked",
+        "--test",
+        "anette_acceptance"
+      ]
+    },
+    "typescript": {
+      "repository": "unjs/ufo",
+      "revision": "f06c800d0c59f2a4a1b9ba65eb6cb61a84419be6",
+      "language": "TypeScript",
+      "license": "MIT",
+      "testFile": "test/anette-acceptance.test.ts",
+      "baselineCommands": [
+        [
+          "pnpm",
+          "exec",
+          "tsc",
+          "--noEmit"
+        ],
+        [
+          "pnpm",
+          "exec",
+          "vitest",
+          "run"
+        ]
+      ],
+      "publicCommands": [
+        [
+          "pnpm",
+          "exec",
+          "tsc",
+          "--noEmit"
+        ],
+        [
+          "pnpm",
+          "exec",
+          "vitest",
+          "run"
+        ]
+      ],
+      "acceptanceCommand": [
+        "pnpm",
+        "exec",
+        "vitest",
+        "run",
+        "test/anette-acceptance.test.ts"
+      ]
+    }
+  },
+  "tasks": [
+    {
+      "id": "r01-precedence-build",
+      "project": "rust",
+      "kind": "bugfix",
+      "description": "Version::cmp_precedence must ignore build metadata while still comparing numeric components and prerelease according to SemVer. Fix the regression without changing total Ord.",
+      "file": "src/lib.rs",
+      "original": "&(self.major, self.minor, self.patch, &self.pre),\n            &(other.major, other.minor, other.patch, &other.pre),",
+      "seed": "&(self.major, self.minor, self.patch, &self.pre, &self.build),\n            &(other.major, other.minor, other.patch, &other.pre, &other.build),",
+      "solution": "&(self.major, self.minor, self.patch, &self.pre),\n            &(other.major, other.minor, other.patch, &other.pre),",
+      "test": "use semver::{Version};\n\n#[test]\nfn precedence_ignores_build() {\n    use std::cmp::Ordering::*;\n    let a = Version::parse(\"7.4.2-rc.11+linux\").unwrap();\n    let b = Version::parse(\"7.4.2-rc.11+windows\").unwrap();\n    assert_eq!(a.cmp_precedence(&b), Equal);\n    assert_ne!(a.cmp(&b), Equal);\n    assert_eq!(a.cmp_precedence(&Version::parse(\"7.4.2\").unwrap()), Less);\n    assert_eq!(a.cmp_precedence(&Version::parse(\"7.4.1\").unwrap()), Greater);\n}\n"
+    },
+    {
+      "id": "r02-conjunction",
+      "project": "rust",
+      "kind": "bugfix",
+      "description": "VersionReq must satisfy every comma-separated comparator. Fix a regression accepting versions outside a later bound; preserve prerelease compatibility rules.",
+      "file": "src/eval.rs",
+      "original": "for cmp in &req.comparators {\n        if !matches_impl(cmp, ver) {",
+      "seed": "for cmp in req.comparators.iter().take(1) {\n        if !matches_impl(cmp, ver) {",
+      "solution": "for cmp in &req.comparators {\n        if !matches_impl(cmp, ver) {",
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn all_comparators() {\n    let req = VersionReq::parse(\">=2.4.1, <3.0.0, >=2.5.0\").unwrap();\n    for (v, expected) in [(\"2.4.0\", false), (\"2.4.9\", false), (\"2.5.0\", true), (\"2.9.9\", true), (\"3.0.0\", false), (\"9.0.0\", false), (\"2.6.0-alpha\", false)] {\n        assert_eq!(req.matches(&Version::parse(v).unwrap()), expected, \"{v}\");\n    }\n}\n"
+    },
+    {
+      "id": "r03-exact-patch",
+      "project": "rust",
+      "kind": "bugfix",
+      "description": "An exact requirement including a patch component must not match other patch versions. Partial exact requirements must remain supported; fix only the incorrect matching semantics.",
+      "file": "src/eval.rs",
+      "original": "    if let Some(patch) = cmp.patch {\n        if ver.patch != patch {\n            return false;\n        }\n    }\n\n    ver.pre == cmp.pre",
+      "seed": "    ver.pre == cmp.pre",
+      "solution": "    if let Some(patch) = cmp.patch {\n        if ver.patch != patch {\n            return false;\n        }\n    }\n\n    ver.pre == cmp.pre",
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn exact_patch() {\n    let exact = VersionReq::parse(\"=4.8.9\").unwrap();\n    assert!(exact.matches(&Version::parse(\"4.8.9+meta\").unwrap()));\n    assert!(!exact.matches(&Version::parse(\"4.8.8\").unwrap()));\n    assert!(!exact.matches(&Version::parse(\"4.8.10\").unwrap()));\n    let partial = VersionReq::parse(\"=4.8\").unwrap();\n    assert!(partial.matches(&Version::parse(\"4.8.99\").unwrap()));\n    assert!(!partial.matches(&Version::parse(\"4.9.0\").unwrap()));\n}\n"
+    },
+    {
+      "id": "r04-strict-less-pre",
+      "project": "rust",
+      "kind": "bugfix",
+      "description": "A strict less-than requirement with prerelease must reject the identical prerelease. Preserve the comparison of other prerelease identifiers and stable versions.",
+      "file": "src/eval.rs",
+      "original": "    ver.pre < cmp.pre",
+      "seed": "    ver.pre <= cmp.pre",
+      "solution": "    ver.pre < cmp.pre",
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn strict_less() {\n    let req = VersionReq::parse(\"<8.1.3-beta.2\").unwrap();\n    assert!(req.matches(&Version::parse(\"8.1.3-beta.1\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"8.1.3-beta.2\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"8.1.3-beta.10\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"8.1.3\").unwrap()));\n    assert!(req.matches(&Version::parse(\"8.1.2\").unwrap()));\n}\n"
+    },
+    {
+      "id": "r05-zero-major-caret",
+      "project": "rust",
+      "kind": "bugfix",
+      "description": "For a fully specified caret requirement with major zero and nonzero minor, reject versions that change minor. Preserve compatible patch updates and existing nonzero-major behavior.",
+      "file": "src/eval.rs",
+      "original": "    } else if minor > 0 {\n        if ver.minor != minor {\n            return false;\n        }",
+      "seed": "    } else if minor > 0 {\n        if ver.minor < minor {\n            return false;\n        }",
+      "solution": "    } else if minor > 0 {\n        if ver.minor != minor {\n            return false;\n        }",
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn zero_major_caret() {\n    let req = VersionReq::parse(\"^0.7.12\").unwrap();\n    assert!(req.matches(&Version::parse(\"0.7.13\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.7.11\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"0.8.0\").unwrap()));\n    assert!(!req.matches(&Version::parse(\"1.0.0\").unwrap()));\n    assert!(VersionReq::parse(\"^2.7.12\").unwrap().matches(&Version::parse(\"2.8.0\").unwrap()));\n}\n"
+    },
+    {
+      "id": "r06-strip-build",
+      "project": "rust",
+      "kind": "feature",
+      "description": "Add public method Version::without_build(&self) -> Version. It returns an independent copy with build metadata cleared, preserving numeric components and prerelease; the input must remain unchanged. Preserve no_std support.",
+      "file": "src/lib.rs",
+      "original": "impl Version {",
+      "seed": "impl Version {",
+      "solution": "impl Version {\n    /// Return a copy of the version without build metadata.\n    pub fn without_build(&self) -> Self {\n        let mut result = self.clone();\n        result.build = BuildMetadata::EMPTY;\n        result\n    }\n",
+      "test": "use semver::{Version};\n\n#[test]\nfn strip_build() {\n    let v = Version::parse(\"2.4.9-preview.3+abc.004\").unwrap();\n    assert_eq!(v.without_build().to_string(), \"2.4.9-preview.3\");\n    assert_eq!(v.to_string(), \"2.4.9-preview.3+abc.004\");\n    let stable = Version::new(0, 0, 0);\n    assert_eq!(stable.without_build(), stable);\n    assert_eq!(Version::parse(\"9.1.1+build\").unwrap().without_build(), Version::new(9, 1, 1));\n}\n"
+    },
+    {
+      "id": "r07-next-patch",
+      "project": "rust",
+      "kind": "feature",
+      "description": "Add public method Version::checked_next_patch(&self) -> Option<Version>. Increment patch by one; preserve major/minor; clear prerelease and build metadata. Return None on u64 patch overflow; don't mutate input. Preserve no_std support.",
+      "file": "src/lib.rs",
+      "original": "impl Version {",
+      "seed": "impl Version {",
+      "solution": "impl Version {\n    /// Return the next stable patch version, or None on overflow.\n    pub fn checked_next_patch(&self) -> Option<Self> {\n        self.patch.checked_add(1).map(|patch| Self::new(self.major, self.minor, patch))\n    }\n",
+      "test": "use semver::{Version};\n\n#[test]\nfn next_patch() {\n    let v = Version::parse(\"11.0.6-alpha+release\").unwrap();\n    assert_eq!(v.checked_next_patch(), Some(Version::new(11, 0, 7)));\n    assert_eq!(v.to_string(), \"11.0.6-alpha+release\");\n    assert_eq!(Version::new(u64::MAX, 1, u64::MAX).checked_next_patch(), None);\n    assert_eq!(Version::new(u64::MAX, u64::MAX, 0).checked_next_patch(), Some(Version::new(u64::MAX, u64::MAX, 1)));\n}\n"
+    },
+    {
+      "id": "r08-matches-any",
+      "project": "rust",
+      "kind": "feature",
+      "description": "Add public method VersionReq::matches_any<'a>(&self, versions: impl IntoIterator<Item = &'a Version>) -> bool. Return true when at least one version matches the existing requirement semantics; empty input false, short-circuit on first match. Preserve no_std support.",
+      "file": "src/lib.rs",
+      "original": "impl VersionReq {",
+      "seed": "impl VersionReq {",
+      "solution": "impl VersionReq {\n    /// Check whether any version satisfies this requirement.\n    pub fn matches_any<'a>(&self, versions: impl IntoIterator<Item = &'a Version>) -> bool {\n        versions.into_iter().any(|version| self.matches(version))\n    }\n",
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn matches_any() {\n    let req = VersionReq::parse(\">=1.1.0, <2.0.0\").unwrap();\n    let versions = [Version::parse(\"2.0.0\").unwrap(), Version::parse(\"1.9.0-alpha\").unwrap(), Version::new(1, 5, 0)];\n    assert!(req.matches_any(&versions));\n    assert!(!req.matches_any(versions[..2].iter()));\n    assert!(!req.matches_any(std::iter::empty::<&Version>()));\n    let mut count = 0;\n    assert!(req.matches_any(versions.iter().rev().inspect(|_| { count += 1; })));\n    assert_eq!(count, 1);\n}\n"
+    },
+    {
+      "id": "r09-digit-refactor",
+      "project": "rust",
+      "kind": "refactor",
+      "description": "Refactor the private digits helper in src/display.rs to avoid recursion, keeping its name/signature and all Version display formatting unchanged (including u64 extremes and alignment). No new dependencies; preserve MSRV/no_std.",
+      "file": "src/display.rs",
+      "original": "fn digits(val: u64) -> usize {\n    if val < 10 {\n        1\n    } else {\n        1 + digits(val / 10)\n    }\n}",
+      "seed": "fn digits(val: u64) -> usize {\n    if val < 10 {\n        1\n    } else {\n        1 + digits(val / 10)\n    }\n}",
+      "solution": "fn digits(mut val: u64) -> usize {\n    let mut count = 1;\n    while val >= 10 {\n        val /= 10;\n        count += 1;\n    }\n    count\n}",
+      "test": "use semver::{Version};\n\n#[test]\nfn format_width() {\n    for v in [Version::new(0, 9, 10), Version::new(u64::MAX, 1, 100), Version::parse(\"1.22.333-rc.10+build\").unwrap()] {\n        let plain = v.to_string();\n        assert_eq!(format!(\"{:>75}\", v), format!(\"{:>75}\", plain));\n        assert_eq!(format!(\"{:*^76}\", v), format!(\"{:*^76}\", plain));\n        assert_eq!(format!(\"{:<4}\", v), format!(\"{:<4}\", plain));\n    }\n}\n",
+      "structure": {
+        "start": "fn digits(",
+        "end": null,
+        "forbidden": "\\bdigits\\s*\\(",
+        "maxMatches": 1
+      }
+    },
+    {
+      "id": "r10-iterator-refactor",
+      "project": "rust",
+      "kind": "refactor",
+      "description": "Refactor matches_req in src/eval.rs to use iterator short-circuiting rather than explicit for loops. Preserve conjunction and prerelease admission exactly, including empty requirements. Keep the existing function name.",
+      "file": "src/eval.rs",
+      "original": "pub(crate) fn matches_req(req: &VersionReq, ver: &Version) -> bool {\n    for cmp in &req.comparators {\n        if !matches_impl(cmp, ver) {\n            return false;\n        }\n    }\n\n    if ver.pre.is_empty() {\n        return true;\n    }\n\n    // If a version has a prerelease tag (for example, 1.2.3-alpha.3) then it\n    // will only be allowed to satisfy req if at least one comparator with the\n    // same major.minor.patch also has a prerelease tag.\n    for cmp in &req.comparators {\n        if pre_is_compatible(cmp, ver) {\n            return true;\n        }\n    }\n\n    false\n}",
+      "seed": "pub(crate) fn matches_req(req: &VersionReq, ver: &Version) -> bool {\n    for cmp in &req.comparators {\n        if !matches_impl(cmp, ver) {\n            return false;\n        }\n    }\n\n    if ver.pre.is_empty() {\n        return true;\n    }\n\n    // If a version has a prerelease tag (for example, 1.2.3-alpha.3) then it\n    // will only be allowed to satisfy req if at least one comparator with the\n    // same major.minor.patch also has a prerelease tag.\n    for cmp in &req.comparators {\n        if pre_is_compatible(cmp, ver) {\n            return true;\n        }\n    }\n\n    false\n}",
+      "solution": "pub(crate) fn matches_req(req: &VersionReq, ver: &Version) -> bool {\n    req.comparators.iter().all(|cmp| matches_impl(cmp, ver))\n        && (ver.pre.is_empty() || req.comparators.iter().any(|cmp| pre_is_compatible(cmp, ver)))\n}",
+      "test": "use semver::{Version, VersionReq};\n\n#[test]\nfn requirement_equivalence() {\n    for (req, version, expected) in [\n        (\"*\", \"0.0.0\", true), (\"*\", \"1.0.0-alpha\", false),\n        (\">=1.2.3-alpha, <2.0.0\", \"1.2.3-beta\", true),\n        (\">=1.2.3-alpha, <2.0.0\", \"1.2.4-alpha\", false),\n        (\">=1.2.3-alpha, <2.0.0\", \"2.0.0\", false),\n        (\">=1.2.3-alpha, <2.0.0\", \"1.9.0\", true),\n    ] {\n        assert_eq!(VersionReq::parse(req).unwrap().matches(&Version::parse(version).unwrap()), expected);\n    }\n}\n",
+      "structure": {
+        "start": "pub(crate) fn matches_req(",
+        "end": "pub(crate) fn matches_comparator(",
+        "forbidden": "\\bfor\\s+\\w+\\s+in\\b",
+        "maxMatches": 0
+      }
+    },
+    {
+      "id": "t01-repeat-query",
+      "project": "typescript",
+      "kind": "bugfix",
+      "description": "parseQuery must preserve all repeated values for a decoded key, in encounter order, including empty strings. Single values stay strings; keep existing ignored-key behavior.",
+      "file": "src/query.ts",
+      "original": "    if (object[key] === undefined) {\n      object[key] = value;\n    } else if (Array.isArray(object[key])) {\n      (object[key] as string[]).push(value);\n    } else {\n      object[key] = [object[key] as string, value];\n    }",
+      "seed": "    object[key] = value;",
+      "solution": "    if (object[key] === undefined) {\n      object[key] = value;\n    } else if (Array.isArray(object[key])) {\n      (object[key] as string[]).push(value);\n    } else {\n      object[key] = [object[key] as string, value];\n    }",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { parseQuery } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"repeated values\", () => {\n    const q = parseQuery(\"?tag=a&x=1&tag=&t%61g=c&solo=\");\n    expect(q.tag).toEqual([\"a\", \"\", \"c\"]);\n    expect(q.x).toBe(\"1\");\n    expect(q.solo).toBe(\"\");\n    expect(Object.hasOwn(parseQuery(\"__proto__=x&constructor=y\"), \"__proto__\")).toBe(false);\n  });\n});\n"
+    },
+    {
+      "id": "t02-falsy-query",
+      "project": "typescript",
+      "kind": "bugfix",
+      "description": "stringifyQuery must omit only undefined entries, not zero, false, empty strings, or null. Preserve existing bare-key encoding for empty/null values.",
+      "file": "src/query.ts",
+      "original": "    .filter((k) => query[k] !== undefined)",
+      "seed": "    .filter((k) => Boolean(query[k]))",
+      "solution": "    .filter((k) => query[k] !== undefined)",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { stringifyQuery } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"falsy values\", () => {\n    expect(stringifyQuery({zero: 0, flag: false, blank: \"\", nil: null, skip: undefined})).toBe(\"zero=0&flag=false&blank&nil\");\n    expect(stringifyQuery({a: [\"\", \"b\"], c: 1})).toBe(\"a=&a=b&c=1\");\n  });\n});\n"
+    },
+    {
+      "id": "t03-literal-plus",
+      "project": "typescript",
+      "kind": "bugfix",
+      "description": "Query value encoding must distinguish a literal '+' from a space and round-trip both, preserving existing ampersand and slash escaping.",
+      "file": "src/encoding.ts",
+      "original": "      .replace(PLUS_RE, \"%2B\")",
+      "seed": "      // literal plus is left unescaped",
+      "solution": "      .replace(PLUS_RE, \"%2B\")",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { encodeQueryValue, decodeQueryValue } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"plus and spaces\", () => {\n    const value = \"a+b c/&\";\n    const encoded = encodeQueryValue(value);\n    expect(encoded).toBe(\"a%2Bb+c%2F%26\");\n    expect(decodeQueryValue(encoded)).toBe(value);\n    expect(decodeQueryValue(encodeQueryValue(\"++  \"))).toBe(\"++  \");\n  });\n});\n"
+    },
+    {
+      "id": "t04-base-boundary",
+      "project": "typescript",
+      "kind": "bugfix",
+      "description": "withoutBase must strip only a whole base path segment (or exact base/query boundary), not an unrelated prefix such as /admin-dashboard. Keep collapse of multiple leading slashes.",
+      "file": "src/utils.ts",
+      "original": "  if (nextChar && nextChar !== \"/\" && nextChar !== \"?\") {\n    return input;\n  }",
+      "seed": "  // missing path-boundary check",
+      "solution": "  if (nextChar && nextChar !== \"/\" && nextChar !== \"?\") {\n    return input;\n  }",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { withoutBase } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"path boundary\", () => {\n    expect(withoutBase(\"/admin-dashboard/x\", \"/admin\")).toBe(\"/admin-dashboard/x\");\n    expect(withoutBase(\"/admin/users\", \"/admin/\")).toBe(\"/users\");\n    expect(withoutBase(\"/admin\", \"/admin\")).toBe(\"/\");\n    expect(withoutBase(\"/admin?x=1\", \"/admin\")).toBe(\"/?x=1\");\n    expect(withoutBase(\"/admin//nested\", \"/admin\")).toBe(\"/nested\");\n  });\n});\n"
+    },
+    {
+      "id": "t05-query-overwrite",
+      "project": "typescript",
+      "kind": "bugfix",
+      "description": "withQuery must override existing query keys with supplied values, retain other keys and preserve the fragment; an explicitly undefined replacement removes that key.",
+      "file": "src/utils.ts",
+      "original": "  const mergedQuery = { ...parseQuery(parsed.search), ...query };",
+      "seed": "  const mergedQuery = { ...query, ...parseQuery(parsed.search) };",
+      "solution": "  const mergedQuery = { ...parseQuery(parsed.search), ...query };",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { withQuery, getQuery } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"query overwrite\", () => {\n    const result = withQuery(\"/a?x=old&keep=2&drop=3#part\", {x: \"new\", drop: undefined});\n    expect(getQuery(result)).toEqual({x: \"new\", keep: \"2\"});\n    expect(result.endsWith(\"#part\")).toBe(true);\n    expect(withQuery(\"/a?x=old\", {x: [\"a\", \"b\"]})).toBe(\"/a?x=a&x=b\");\n  });\n});\n"
+    },
+    {
+      "id": "t06-without-query",
+      "project": "typescript",
+      "kind": "feature",
+      "description": "Add exported withoutQuery(input: string): string, removing the URL query while preserving the path, origin and fragment (including '?' inside the fragment). Use current URL parsing/stringification conventions; no dependencies.",
+      "file": "src/utils.ts",
+      "original": "export function withoutFragment(input: string): string {\n  return stringifyParsedURL({ ...parseURL(input), hash: \"\" });\n}",
+      "seed": "export function withoutFragment(input: string): string {\n  return stringifyParsedURL({ ...parseURL(input), hash: \"\" });\n}",
+      "solution": "export function withoutFragment(input: string): string {\n  return stringifyParsedURL({ ...parseURL(input), hash: \"\" });\n}\n\n/** Remove the search component, preserving the fragment. */\nexport function withoutQuery(input: string): string {\n  return stringifyParsedURL({ ...parseURL(input), search: \"\" });\n}",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { withoutQuery } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"remove search only\", () => {\n    expect(withoutQuery(\"https://example.test/a%20b?x=1#q?inside\")).toBe(\"https://example.test/a%20b#q?inside\");\n    expect(withoutQuery(\"/x?a=1&a=2\")).toBe(\"/x\");\n    expect(withoutQuery(\"/x#q?inside\")).toBe(\"/x#q?inside\");\n  });\n});\n"
+    },
+    {
+      "id": "t07-pick-query",
+      "project": "typescript",
+      "kind": "feature",
+      "description": "Add exported pickQuery(input: string, keys: readonly string[]): string. Keep only the given decoded query keys; preserve repeated values and fragment, use existing filterQuery semantics. Empty list removes all query keys; no dependencies.",
+      "file": "src/utils.ts",
+      "original": "export function withQuery(input: string, query: QueryObject): string {\n  const parsed = parseURL(input);\n  const mergedQuery = { ...parseQuery(parsed.search), ...query };\n  parsed.search = stringifyQuery(mergedQuery);\n  return stringifyParsedURL(parsed);\n}",
+      "seed": "export function withQuery(input: string, query: QueryObject): string {\n  const parsed = parseURL(input);\n  const mergedQuery = { ...parseQuery(parsed.search), ...query };\n  parsed.search = stringifyQuery(mergedQuery);\n  return stringifyParsedURL(parsed);\n}",
+      "solution": "export function withQuery(input: string, query: QueryObject): string {\n  const parsed = parseURL(input);\n  const mergedQuery = { ...parseQuery(parsed.search), ...query };\n  parsed.search = stringifyQuery(mergedQuery);\n  return stringifyParsedURL(parsed);\n}\n\n/** Keep only the listed decoded query keys. */\nexport function pickQuery(input: string, keys: readonly string[]): string {\n  const allowed = new Set(keys);\n  return filterQuery(input, (key) => allowed.has(key));\n}",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { pickQuery, getQuery } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"select keys\", () => {\n    const result = pickQuery(\"/a?x=1&%74ag=a&tag=b&drop=3#p\", [\"tag\"] as const);\n    expect(getQuery(result)).toEqual({tag: [\"a\", \"b\"]});\n    expect(result.endsWith(\"#p\")).toBe(true);\n    expect(pickQuery(\"/a?x=1#p\", [])).toBe(\"/a#p\");\n    expect(pickQuery(\"/a#p\", [\"x\"])).toBe(\"/a#p\");\n  });\n});\n"
+    },
+    {
+      "id": "t08-query-entries",
+      "project": "typescript",
+      "kind": "feature",
+      "description": "Add exported parseQueryEntries(input?: string): [string, string][]. Return decoded key/value pairs in encounter order, retaining duplicates. Match parseQuery's optional leading '?', empty-value, empty-key and ignored __proto__/constructor behavior; use existing decoders.",
+      "file": "src/query.ts",
+      "original": "export type ParsedQuery = Record<string, string | string[]>;",
+      "seed": "export type ParsedQuery = Record<string, string | string[]>;",
+      "solution": "export type ParsedQuery = Record<string, string | string[]>;\n\n/** Parse an ordered list of query key/value pairs. */\nexport function parseQueryEntries(input = \"\"): [string, string][] {\n  if (input.startsWith(\"?\")) input = input.slice(1);\n  const result: [string, string][] = [];\n  for (const part of input.split(\"&\")) {\n    const match = part.match(/([^=]+)=?(.*)/);\n    if (!match) continue;\n    const key = decodeQueryKey(match[1]);\n    if (key === \"__proto__\" || key === \"constructor\") continue;\n    result.push([key, decodeQueryValue(match[2] || \"\")]);\n  }\n  return result;\n}",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { parseQueryEntries } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"ordered query pairs\", () => {\n    expect(parseQueryEntries(\"?tag=a&x=1&tag=&t%61g=c&bare&space=a+b&plus=%2B&__proto__=x&constructor=y\")).toEqual([\n      [\"tag\", \"a\"], [\"x\", \"1\"], [\"tag\", \"\"], [\"tag\", \"c\"], [\"bare\", \"\"], [\"space\", \"a b\"], [\"plus\", \"+\"],\n    ]);\n    expect(parseQueryEntries()).toEqual([]);\n    expect(parseQueryEntries(\"?&&\")).toEqual([]);\n    expect(parseQueryEntries(\"a=x=y\")).toEqual([[\"a\", \"x=y\"]]);\n  });\n});\n"
+    },
+    {
+      "id": "t09-join-refactor",
+      "project": "typescript",
+      "kind": "refactor",
+      "description": "Refactor joinURL to iterate directly over the supplied segments and skip empty/root segments without allocating a filtered copy. Preserve the existing joining behavior and function signature.",
+      "file": "src/utils.ts",
+      "original": "  for (const segment of input.filter((url) => isNonEmptyURL(url))) {\n    if (url) {",
+      "seed": "  for (const segment of input.filter((url) => isNonEmptyURL(url))) {\n    if (url) {",
+      "solution": "  for (const segment of input) {\n    if (!isNonEmptyURL(segment)) continue;\n    if (url) {",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { joinURL } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"join behavior\", () => {\n    expect(joinURL(\"a\", \"\", \"/\", \"/b\", \"./c\")).toBe(\"a/b/c\");\n    expect(joinURL(\"\", \"/\", \"\", \"/b\", \"c\")).toBe(\"/b/c\");\n    expect(joinURL(\"https://example.test\", \"\", \"/\", \"x\")).toBe(\"https://example.test/x\");\n    expect(joinURL(\"a\", \"\", \"/\")).toBe(\"a\");\n  });\n});\n",
+      "structure": {
+        "start": "export function joinURL(",
+        "end": "export function joinRelativeURL(",
+        "forbidden": "\\.filter\\s*\\(",
+        "maxMatches": 0
+      }
+    },
+    {
+      "id": "t10-filter-refactor",
+      "project": "typescript",
+      "kind": "refactor",
+      "description": "Refactor filterQuery to accumulate kept entries directly, without Object.fromEntries or filtering an intermediate entries array. Preserve predicate invocation semantics, repeated values and fragments; keep its signature.",
+      "file": "src/utils.ts",
+      "original": "  const filteredQuery = Object.fromEntries(\n    Object.entries(query).filter(([key, value]) => predicate(key, value)),\n  );",
+      "seed": "  const filteredQuery = Object.fromEntries(\n    Object.entries(query).filter(([key, value]) => predicate(key, value)),\n  );",
+      "solution": "  const filteredQuery: ParsedQuery = Object.create(null);\n  for (const key of Object.keys(query)) {\n    const value = query[key];\n    if (predicate(key, value)) filteredQuery[key] = value;\n  }",
+      "test": "import { describe, it, expect } from \"vitest\";\nimport { filterQuery, getQuery } from \"../src/index\";\n\ndescribe(\"independent acceptance\", () => {\n  it(\"filter semantics\", () => {\n    const seen: [string, string | string[]][] = [];\n    const result = filterQuery(\"/a?keep=1&drop=x&keep=2&bare#p\", (key, value) => {\n      seen.push([key, value]);\n      return key !== \"drop\";\n    });\n    expect(seen).toEqual([[\"keep\", [\"1\", \"2\"]], [\"drop\", \"x\"], [\"bare\", \"\"]]);\n    expect(getQuery(result)).toEqual({keep: [\"1\", \"2\"], bare: \"\"});\n    expect(result.endsWith(\"#p\")).toBe(true);\n    expect(filterQuery(\"/a#p\", () => { throw new Error(\"unexpected call\"); })).toBe(\"/a#p\");\n  });\n});\n",
+      "structure": {
+        "start": "export function filterQuery(",
+        "end": "export function getQuery",
+        "forbidden": "Object\\.fromEntries\\s*\\(|\\.filter\\s*\\(",
+        "maxMatches": 0
+      }
+    }
+  ]
+}
