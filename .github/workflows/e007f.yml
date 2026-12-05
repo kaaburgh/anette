@@ -1,0 +1,30 @@
+name: E007f
+on:
+  push:
+    branches: ['experiment/e007f-slices']
+  pull_request:
+    paths: ['experiments/e007f/**', '.github/workflows/e007f.yml']
+permissions:
+  contents: read
+jobs:
+  slices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e007f/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v; rustc -Vv) > results/environment.txt
+          node experiments/e007f/bench.mjs > results/wasm.jsonl
+          rustc -O experiments/e007f/native.rs -o /tmp/anette-native
+          /tmp/anette-native > results/rust.jsonl
+          python3 experiments/e007f/compare.py results/wasm.jsonl results/rust.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e007f-evidence
+          path: results/
