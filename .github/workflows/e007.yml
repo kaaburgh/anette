@@ -1,0 +1,30 @@
+name: E007
+on:
+  push:
+    branches: ['experiment/e007-executable']
+  pull_request:
+    paths: ['experiments/e007/**', '.github/workflows/e007.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  executable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs experiments/e007/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e007/bench.mjs > results/e007-results.jsonl
+          node experiments/e007/gate-bench.mjs > results/e007-gate.jsonl
+          python3 -c 'import json,sys; [print(json.dumps({k:v for k,v in json.loads(l).items() if k not in ("raw","callRaw")})) for f in sys.argv[1:] for l in open(f) if l.strip()]' results/e007-results.jsonl results/e007-gate.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e007-evidence
+          path: results/

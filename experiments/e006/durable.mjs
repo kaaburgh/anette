@@ -15,8 +15,10 @@ function generation(n,zero=false){if(!Number.isSafeInteger(n)||n<(zero?0:1))thro
 export class Conflict extends Error{constructor(expected,actual){super('stale base generation '+expected+'; head '+actual);this.code='conflict';this.expected=expected;this.actual=actual;}}
 export class RebaseConflict extends Error{constructor(ids){super('overlapping component edits: '+ids.join(','));this.code='merge_conflict';this.ids=Object.freeze([...ids]);}}
 export class DurableProject{
- #db;#cas;#candidates=new WeakMap();#pins=new WeakMap();#beforeCommit;#mode;#warm=null;#stats={replays:0,warmPins:0,incrementalStages:0,cacheFallbacks:0};
- constructor(root,{beforeCommit,mode='incremental'}={}){
+ #db;#cas;#candidates=new WeakMap();#pins=new WeakMap();#beforeCommit;#gate;#mode;#warm=null;#stats={replays:0,warmPins:0,incrementalStages:0,cacheFallbacks:0};
+ constructor(root,{beforeCommit,mode='incremental',executableGate}={}){
+  if(executableGate!==undefined&&typeof executableGate!=='function')throw Error('invalid executable gate');this.#gate=executableGate;
+  const schema=executableGate?2:1,policy=executableGate?POLICY+'+wasm-release-v1':POLICY;
   if(!['full','incremental'].includes(mode))throw Error('unknown replay mode');this.#mode=mode;
   const dir=fs.realpathSync(root),blobs=path.join(dir,'blobs');fs.mkdirSync(blobs,{recursive:true,mode:0o700});syncDir(dir);this.#cas=new DiskCAS(blobs);
   this.#beforeCommit=beforeCommit;this.#db=new DatabaseSync(path.join(dir,'publication.sqlite'));
@@ -28,8 +30,9 @@ export class DurableProject{
     if(version===0){
      if(this.#db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)throw Error('unknown existing database');
      this.#db.exec("CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE revisions (generation INTEGER PRIMARY KEY CHECK(generation>0), manifest TEXT NOT NULL, snapshot TEXT NOT NULL, previous_generation INTEGER REFERENCES revisions(generation), kind TEXT NOT NULL CHECK(kind IN ('bootstrap','publish','rollback')), source_generation INTEGER REFERENCES revisions(generation)); CREATE TABLE head (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER REFERENCES revisions(generation)); INSERT INTO head VALUES(1,NULL); PRAGMA user_version=1;");
-     this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(POLICY);
-    }else if(version!==1||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==POLICY)throw Error('unsupported database policy/version');
+     if(schema===2)this.#db.exec('ALTER TABLE revisions ADD COLUMN executable TEXT; PRAGMA user_version=2;');
+     this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(policy);
+    }else if(version!==schema||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==policy)throw Error('unsupported database policy/version');
     this.#db.exec('COMMIT');syncDir(dir);
    }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
   }catch(e){this.#db.close();throw e;}
@@ -38,7 +41,7 @@ export class DurableProject{
  get stats(){return {...this.#stats};}
  head(){const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:generation(r.generation);}
  history(){return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
- #row(g){generation(g);const r=this.#db.prepare('SELECT * FROM revisions WHERE generation=?').get(g);if(!r||!digest(r.manifest)||!digest(r.snapshot))throw Error('unknown or invalid revision '+g);return r;}
+ #row(g){generation(g);const r=this.#db.prepare('SELECT * FROM revisions WHERE generation=?').get(g);if(!r||!digest(r.manifest)||!digest(r.snapshot)||(this.#gate&&!digest(r.executable)))throw Error('unknown or invalid revision '+g);return r;}
  #normalize(nodes,certificates){
   if(!Array.isArray(nodes)||nodes.length<1||nodes.length>MAX_NODES||!Array.isArray(certificates)||certificates.length!==nodes.length)throw Error('invalid manifest size');
   const ids=new Set(),sorted=nodes.slice().sort((a,b)=>cmp(a?.id,b?.id));for(const n of sorted){if(!n||typeof n.id!=='string'||ids.has(n.id))throw Error('invalid node identity');ids.add(n.id);}
@@ -60,7 +63,12 @@ export class DurableProject{
   return this.#seal(bytes,checked.revision.snapshot.id,base,kind,{checked});
  }
  #seal(bytes,snapshot,base,kind,cache){
-  const manifest=this.#cas.put(bytes),handle=Object.freeze({baseGeneration:base,manifest,snapshot});this.#candidates.set(handle,{base,manifest,snapshot,kind,cache});return handle;
+  let executable;
+  if(this.#gate){
+   const records=cache.checked?cache.checked.project.exportVerified(cache.checked.revision):cache.project.exportReadyCandidate(cache.candidate);
+   executable=this.#cas.put(this.#gate(records));
+  }
+  const manifest=this.#cas.put(bytes),handle=Object.freeze({baseGeneration:base,manifest,snapshot,...(this.#gate?{executable}:{})});this.#candidates.set(handle,{base,manifest,snapshot,kind,cache,executable});return handle;
  }
  bootstrap(nodes,certificates){if(this.head()!==0)throw new Conflict(0,this.head());return this.#prepare(nodes,certificates,0,'bootstrap');}
  pin(g=this.head()){
@@ -69,7 +77,11 @@ export class DurableProject{
   else checked=this.#replay(bytes);
   if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
   if(this.#mode==='incremental')this.#warm={manifest:row.manifest,checked};
-  const handle=Object.freeze({generation:g,manifest:row.manifest,snapshot:row.snapshot});this.#pins.set(handle,checked);return handle;
+  if(this.#gate){
+   const bytes=this.#cas.get(row.executable),verified=this.#gate(checked.project.exportVerified(checked.revision),bytes);
+   if(!Buffer.from(verified).equals(bytes))throw Error('executable gate changed persisted bytes');
+  }
+  const handle=Object.freeze({generation:g,manifest:row.manifest,snapshot:row.snapshot,...(this.#gate?{executable:row.executable}:{})});this.#pins.set(handle,checked);return handle;
  }
  #pinned(h){const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
  stage(base,edits){
@@ -112,23 +124,27 @@ export class DurableProject{
   if(!edits.length)throw Error('no effective edits to rebase');
   return this.stage(head,edits);
  }
+ // Trusted backend adapter: pin was replay-verified or derived from verified evidence.
+ exportVerified(pin){const p=this.#pinned(pin);return p.project.exportVerified(p.revision);}
  run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
- #commit(base,manifest,snapshot,kind,source=null){
-  generation(base,true);this.#cas.get(manifest);const next=generation(base+1);
+ executableArtifact(pin){this.#pinned(pin);if(!this.#gate)throw Error('executable gate required');return this.#cas.get(pin.executable);}
+ #commit(base,manifest,snapshot,kind,source=null,executable){
+  generation(base,true);this.#cas.get(manifest);if(this.#gate)this.#cas.get(executable);const next=generation(base+1);
   this.#db.exec('BEGIN IMMEDIATE');
   try{
    const actual=this.head();if(actual!==base)throw new Conflict(base,actual);
-   this.#db.prepare('INSERT INTO revisions (generation,manifest,snapshot,previous_generation,kind,source_generation) VALUES(?,?,?,?,?,?)').run(next,manifest,snapshot,base||null,kind,source);
+   if(this.#gate)this.#db.prepare('INSERT INTO revisions (generation,manifest,snapshot,previous_generation,kind,source_generation,executable) VALUES(?,?,?,?,?,?,?)').run(next,manifest,snapshot,base||null,kind,source,executable);
+   else this.#db.prepare('INSERT INTO revisions (generation,manifest,snapshot,previous_generation,kind,source_generation) VALUES(?,?,?,?,?,?)').run(next,manifest,snapshot,base||null,kind,source);
    const change=this.#db.prepare('UPDATE head SET generation=? WHERE id=1 AND generation IS ?').run(next,base||null);if(change.changes!==1)throw Error('head compare-and-swap failed');
    // Trusted test seam, not an agent API. SIGKILL here tests actual transaction recovery.
    this.#beforeCommit?.();
    this.#db.exec('COMMIT');
-   return Object.freeze({generation:next,manifest,snapshot});
+   return Object.freeze({generation:next,manifest,snapshot,...(this.#gate?{executable}:{})});
   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
  publish(candidate){
   const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
-  const committed=this.#commit(c.base,c.manifest,c.snapshot,c.kind);
+  const committed=this.#commit(c.base,c.manifest,c.snapshot,c.kind,null,c.executable);
   // Durable commit is the authority. Local cache activation failure cannot undo it.
   if(this.#mode==='incremental'){
    try{
@@ -140,5 +156,5 @@ export class DurableProject{
   }
   return committed;
  }
- rollback(target,expectedGeneration){generation(expectedGeneration);const p=this.pin(target);return this.#commit(expectedGeneration,p.manifest,p.snapshot,'rollback',target);}
+ rollback(target,expectedGeneration){generation(expectedGeneration);const p=this.pin(target);return this.#commit(expectedGeneration,p.manifest,p.snapshot,'rollback',target,p.executable);}
 }

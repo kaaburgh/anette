@@ -55,5 +55,9 @@ export class ProofProject{
   return this.#activate(s);
  }
  rollback(revision,expectedGeneration){this.#revision(revision);if(expectedGeneration!==this.#generation)throw Error('stale rollback generation');return this.#activate(revision.snapshot);}
+ // A candidate can be exported for pre-publication lowering only after all obligations pass.
+ exportReadyCandidate(c){const s=this.#known(c),pending=this.pending(c);if(pending.verify.length||pending.test.length)throw Error('publication evidence missing');return this.#graph.export(s).map(node=>({node,codegenKey:this.#graph.inspect(s,node.id).keys.codegen}));}
+ // Trusted backend adapter: only genuinely published, immutable proof-checked revisions.
+ exportVerified(revision){const r=this.#revision(revision);return this.#graph.export(r.snapshot).map(node=>({node,codegenKey:this.#graph.inspect(r.snapshot,node.id).keys.codegen}));}
  run(revision,id,args){const r=this.#revision(revision);return execute(k=>this.#read(r.snapshot,k),id,args);}
 }
