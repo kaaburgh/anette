@@ -5,7 +5,7 @@ import {verifyPipeline} from '../e007f/pipeline.mjs';
 import {recognize} from '../e007f/simd.mjs';
 import {Reader,checkExpression} from '../e007f/translation.mjs';
 import {sliceArgs,i32} from './semantics.mjs';
-export const SHARED_BACKEND='wasm-typed-shared-components-v1';
+export const SHARED_BACKEND='wasm-typed-shared-components-v2';
 const STRIDE=CAP*4,LE=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
 function u(n){const a=[];do{const b=n&127;n>>>=7;a.push(b|(n?128:0));}while(n);return a;}
 function s(n){const a=[];for(;;){const b=n&127;n>>=7;const done=(n===0&&!(b&64))||(n===-1&&!!(b&64));a.push(b|(done?0:128));if(done)return a;}}

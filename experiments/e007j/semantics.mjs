@@ -4,12 +4,12 @@ import {checkTranslation} from '../e007f/translation.mjs';
 import {verifyPipeline,emitPipeline,checkPipeline} from '../e007f/pipeline.mjs';
 import {recognize,emitSimd,checkSimd} from '../e007f/simd.mjs';
 import {Rejected} from '../e005/proof.mjs';
-export const TYPED_BACKEND='wasm-typed-components-v2',MAX_MEMORY_COMPONENTS=64;
+export const TYPED_BACKEND='wasm-typed-components-v3',MAX_MEMORY_COMPONENTS=64;
 export const REDUCE=Object.freeze({kind:'slice-reduce',input:'readonly-i32-slice',parameter:'i32',result:'i32'});
 export const MAP=Object.freeze({kind:'slice-map',input:'readonly-i32-slice',parameter:'i32',result:'owned-i32-slice'});
 export const CERT=Object.freeze(['slice-normal-form-v1']);
 export const FLOW_CERT=Object.freeze(['slice-flow-v1']);
-export const FLOW_MAX=8;
+export const FLOW_MAX=8,MAX_REWRITES=64;
 export const i32=x=>Number.isInteger(x)&&x>=-2147483648&&x<=2147483647;
 const fail=(code,msg)=>{throw new Rejected(code,msg);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -28,11 +28,16 @@ const maps=new Map([
  ['filter-gt',{keep:['gt_s','item','param'],value:'item'}],
  ['filter-square-lt-u',{keep:['lt_u','item','param'],value:['mul','item','item']}]
 ]);
+function checkProgram(iface,p,code='slice_type'){
+ try{if(iface.kind==='slice-reduce')verify(p);else verifyPipeline(p);}catch(e){fail(code,String(e.message));}
+}
 function reference(iface,contract){
  if(!['slice-reduce','slice-map'].includes(iface?.kind)||!exact(iface,iface.kind==='slice-reduce'?REDUCE:MAP))fail('interface','invalid typed slice interface');
- if(!contract||Object.getPrototypeOf(contract)!==Object.prototype||Object.keys(contract).sort().join(',')!=='maxLength,primitive'||contract.maxLength!==CAP)fail('contract','expected bounded primitive contract');
- const p=(iface.kind==='slice-reduce'?reductions:maps).get(contract.primitive);if(!p)fail('contract','unknown slice primitive');
- return p;
+ if(!contract||Object.getPrototypeOf(contract)!==Object.prototype||contract.maxLength!==CAP)fail('contract','expected bounded slice contract');
+ const keys=Object.keys(contract).sort().join(',');
+ if(keys==='maxLength,reference'){checkProgram(iface,contract.reference,'contract');return contract.reference;}
+ if(keys!=='maxLength,primitive')fail('contract','expected primitive or reference expression');
+ const p=(iface.kind==='slice-reduce'?reductions:maps).get(contract.primitive);if(!p)fail('contract','unknown slice primitive');return p;
 }
 const commutative=new Set(['add','mul','and','or','xor','eq','ne']);
 // Only total wrapping i32 expressions; no side effects, traps, floating point or unbounded loops.
@@ -51,17 +56,67 @@ function normal(x){
  if(commutative.has(op)&&JSON.stringify(a)>JSON.stringify(b))[a,b]=[b,a];
  return [op,a,b];
 }
+const associative=new Set(['add','mul','and','or','xor']);
+const bin=(x,op)=>Array.isArray(x)&&x.length===3&&x[0]===op;
+const sumOp=x=>Array.isArray(x)&&x.length===3&&['add','sub'].includes(x[0]);
+// A finite checked equality calculus over total i32 bitvector expressions.
+// Each step is directed and locally checked; no search, solver or arbitrary proof code.
+function rewrite(x,rule){
+ if(rule==='normalize')return normal(x);
+ if(!Array.isArray(x))fail('certificate','rewrite requires an operation');
+ const [op,a,b,c]=x;
+ switch(rule){
+ case 'commute':if(commutative.has(op))return [op,b,a];break;
+ case 'associate-left':if(associative.has(op)&&bin(b,op))return [op,[op,a,b[1]],b[2]];break;
+ case 'associate-right':if(associative.has(op)&&bin(a,op))return [op,a[1],[op,a[2],b]];break;
+ case 'distribute-left':if(op==='mul'&&sumOp(b))return [b[0],['mul',a,b[1]],['mul',a,b[2]]];break;
+ case 'distribute-right':if(op==='mul'&&sumOp(a))return [a[0],['mul',a[1],b],['mul',a[2],b]];break;
+ case 'factor-left':if(sumOp(x)&&bin(a,'mul')&&bin(b,'mul')&&same(a[1],b[1]))return ['mul',a[1],[op,a[2],b[2]]];break;
+ case 'factor-right':if(sumOp(x)&&bin(a,'mul')&&bin(b,'mul')&&same(a[2],b[2]))return ['mul',[op,a[1],b[1]],a[2]];break;
+ case 'sub-to-add':if(op==='sub')return ['add',a,['mul',-1,b]];break;
+ case 'add-to-sub':if(op==='add'&&bin(b,'mul')&&b[1]===-1)return ['sub',a,b[2]];break;
+ case 'if-swap-eq':if(op==='if'&&Array.isArray(a)&&['eq','ne'].includes(a[0]))return ['if',[a[0]==='eq'?'ne':'eq',a[1],a[2]],c,b];break;
+ }
+ fail('certificate','rewrite precondition failed: '+String(rule));
+}
+function atPath(x,path,rule,i=0){
+ if(i===path.length)return rewrite(x,rule);
+ const k=path[i];if(!Array.isArray(x)||!Number.isInteger(k)||k<1||k>=x.length)fail('certificate','invalid rewrite path');
+ const out=x.slice();out[k]=atPath(x[k],path,rule,i+1);return out;
+}
+function applyProof(iface,program,certificate){
+ if(same(certificate,CERT))return program;
+ if(!Array.isArray(certificate)||certificate.length!==2||certificate[0]!=='slice-rewrite-v1'||!Array.isArray(certificate[1])||certificate[1].length<1||certificate[1].length>MAX_REWRITES)fail('certificate','expected normal form or bounded rewrite certificate');
+ let p=program;const fields=iface.kind==='slice-reduce'?['step']:['keep','value'];
+ for(const step of certificate[1]){
+  if(!step||Object.getPrototypeOf(step)!==Object.prototype||Object.keys(step).sort().join(',')!=='field,path,rule'||!fields.includes(step.field)||!Array.isArray(step.path)||step.path.length>32||typeof step.rule!=='string')fail('certificate','invalid rewrite step');
+  p={...p,[step.field]:atPath(p[step.field],step.path,step.rule)};checkProgram(iface,p,'certificate');
+ }
+ return p;
+}
+function stable(x){
+ if(Array.isArray(x))return '['+x.map(stable).join(',')+']';
+ if(x&&typeof x==='object')return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}';
+ return JSON.stringify(x);
+}
 export function verifyFlow(fields,deps,certificate){
  const {interface:iface,contract,implementation:p}=fields;
  if(!iface||!['i32','owned-i32-slice'].includes(iface.result)||!exact(iface,{kind:'slice-flow',input:'readonly-i32-slice',parameter:'i32',result:iface.result}))fail('interface','invalid slice flow interface');
- if(!contract||Object.getPrototypeOf(contract)!==Object.prototype||Object.keys(contract).sort().join(',')!=='maxLength,primitives'||contract.maxLength!==CAP||!Array.isArray(contract.primitives)||contract.primitives.length<1||contract.primitives.length>FLOW_MAX)fail('contract','invalid bounded flow contract');
- if(!p||Object.getPrototypeOf(p)!==Object.prototype||Object.keys(p).join(',')!=='stages'||!Array.isArray(p.stages)||p.stages.length!==contract.primitives.length)fail('format','expected ordered flow stages');
+ if(!contract||Object.getPrototypeOf(contract)!==Object.prototype||contract.maxLength!==CAP)fail('contract','invalid bounded flow contract');
+ const keys=Object.keys(contract).sort().join(','),named=keys==='maxLength,primitives',spec=named?contract.primitives:contract.contracts;
+ if((!named&&keys!=='contracts,maxLength')||!Array.isArray(spec)||spec.length<1||spec.length>FLOW_MAX)fail('contract','invalid bounded flow contract');
+ if(!p||Object.getPrototypeOf(p)!==Object.prototype||Object.keys(p).join(',')!=='stages'||!Array.isArray(p.stages)||p.stages.length!==spec.length)fail('format','expected ordered flow stages');
  if(!same(certificate,FLOW_CERT))fail('certificate','expected slice-flow-v1 certificate');
  const used=new Set();
  for(let i=0;i<p.stages.length;i++){
   const id=p.stages[i],dep=deps.get(id);if(typeof id!=='string'||!dep)fail('dependency','undeclared flow stage');
   used.add(id);reference(dep.interface,dep.contract); // leaf contracts only, no recursive flows
-  if(dep.contract.primitive!==contract.primitives[i])fail('postcondition','flow primitive order mismatch');
+  if(named){if(typeof spec[i]!=='string'||dep.contract.primitive!==spec[i])fail('postcondition','flow primitive order mismatch');}
+  else{
+   const expected=spec[i];if(!expected||Object.getPrototypeOf(expected)!==Object.prototype||Object.keys(expected).sort().join(',')!=='contract,interface')fail('contract','invalid stage contract');
+   reference(expected.interface,expected.contract);
+   if(stable(expected)!==stable({interface:dep.interface,contract:dep.contract}))fail('postcondition','flow stage contract mismatch');
+  }
   const expected=i===p.stages.length-1?iface.result:'owned-i32-slice';
   if(dep.interface.result!==expected)fail('type','flow stage result incompatible');
  }
@@ -72,10 +127,10 @@ export function verifySlice(fields,deps,certificate){
  if(fields.interface?.kind==='slice-flow')return verifyFlow(fields,deps,certificate);
  const {interface:iface,contract,implementation:p}=fields,ref=reference(iface,contract);
  if(deps.size)fail('dependency','slice leaf may not declare calls');
- if(!same(certificate,CERT))fail('certificate','expected slice-normal-form-v1 certificate');
- try{if(iface.kind==='slice-reduce')verify(p);else verifyPipeline(p);}catch(e){fail('slice_type',String(e.message));}
- const ok=iface.kind==='slice-reduce'?p.init===ref.init&&same(normal(p.step),normal(ref.step)):same(normal(p.keep),normal(ref.keep))&&same(normal(p.value),normal(ref.value));
- if(!ok)fail('postcondition','implementation is not equivalent to the declared primitive under supported rewrite rules');
+ checkProgram(iface,p);
+ const proved=applyProof(iface,p,certificate);
+ const ok=iface.kind==='slice-reduce'?proved.init===ref.init&&same(normal(proved.step),normal(ref.step)):same(normal(proved.keep),normal(ref.keep))&&same(normal(proved.value),normal(ref.value));
+ if(!ok)fail('postcondition','implementation is not equivalent to the declared specification under supported rewrite rules');
  return true;
 }
 export function deriveSlice(fields,deps){const cert=fields.interface.kind==='slice-flow'?FLOW_CERT:CERT;verifySlice(fields,deps,cert);return [...cert];}

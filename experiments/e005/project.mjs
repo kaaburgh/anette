@@ -10,7 +10,7 @@ export class ProofProject{
   if(typeof typedMemory!=='boolean')throw Error('invalid typed memory policy');this.#typedMemory=typedMemory;
   if(typedMemory&&nodes.filter(n=>isSlice(n.interface)).length>MAX_MEMORY_COMPONENTS)throw Error('typed memory component budget');
   if(receiptAuthority!==undefined&&!(receiptAuthority instanceof ReceiptAuthority))throw Error('trusted receipt authority required');this.#authority=receiptAuthority;
-  this.#graph=new IncrementalGraph(nodes,typedMemory?{...ENV,irSemantics:'affine-bounded-slice-flow-v2',compiler:'typed-interpreter-v2',verifier:'affine-slice-flow-checker-v2',policy:'typed-proof-test-v2',testEnvironment:'typed-concrete-interpreter-v2'}:ENV);this.#ids=nodes.map(n=>n.id).sort();
+  this.#graph=new IncrementalGraph(nodes,typedMemory?{...ENV,irSemantics:'affine-bounded-slice-rewrite-flow-v3',compiler:'typed-interpreter-v3',verifier:'affine-slice-rewrite-checker-v3',policy:'typed-proof-test-v3',testEnvironment:'typed-concrete-interpreter-v3'}:ENV);this.#ids=nodes.map(n=>n.id).sort();
   this.#deps=new Map(nodes.map(n=>[n.id,n.dependencies.map(d=>{if(d.assumption!=='contract')throw Error('E005 only supports contract assumptions');return d.id;})]));
   this.#bootstrap=this.#candidate(this.#graph.initial,0,{verify:this.#ids,test:this.#ids});
  }
