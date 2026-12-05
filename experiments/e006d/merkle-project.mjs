@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ReceiptAuthority,certificateDigest} from '../e005/receipts.mjs';
 import {ProofProject} from '../e005/project.mjs';
+import {OUTBOX_POLICY,validateOutboxPolicy,createOutboxSchema,enqueueEffects,auditOutbox,EffectSession} from '../e008c/outbox.mjs';
 import {MULTI_POLICY,validateMultiPolicy,createMultiSchema,initializeMulti,readMulti,auditMulti,MultiSession} from '../e008b/multi.mjs';
 import {STATE_POLICY,validateStatePolicy,createStateSchema,initializeState,auditState,auditStateLedger,StateSession} from '../e008a/state.mjs';
 import {FUSED_BACKEND} from '../e007j/fused.mjs';
@@ -32,10 +33,10 @@ function gen(x,zero=false){if(!Number.isSafeInteger(x)||x<(zero?0:1))throw Error
 function split(n){return Math.floor(n/2);}
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 export class MerkleProject{
- #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#state;#multi;#beforeStateCommit;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
+ #db;#beforeCommit;#beforeExecutable;#executable;#components;#typed;#shared;#optimized;#state;#multi;#outbox;#effectClock;#beforeStateCommit;#beforeOptimize;#componentBackend;#policy;#authority;#receiptQuery;#warm=null;#pins=new WeakMap();#candidates=new WeakMap();
  #stats={objectReads:0,replays:0,warmPins:0,incrementalStages:0,newObjects:0,newBytes:0,cacheFallbacks:0,receiptHits:0,receiptMisses:0,proofChecks:0,testChecks:0,receiptWriteFailures:0};
- constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,beforeStateCommit,receiptKey,receiptEpoch,executable=false}={}){
-  if(![false,true,'components','typed-components','typed-shared-components','typed-optimized-components','transactional-components','transactional-multi-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#multi=executable==='transactional-multi-components';this.#state=executable==='transactional-components'||this.#multi;this.#beforeStateCommit=beforeStateCommit;this.#optimized=executable==='typed-optimized-components'||this.#state;this.#shared=executable==='typed-shared-components'||this.#optimized;this.#beforeOptimize=beforeOptimize;this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'')+(this.#optimized?'+'+FUSED_BACKEND:'')+(this.#state?'+'+(this.#multi?MULTI_POLICY:STATE_POLICY):'');this.#beforeExecutable=beforeExecutable;const schema=this.#multi?11:this.#state?10:this.#optimized?9:this.#shared?8:this.#typed?7:this.#components?3:this.#executable?2:1;
+ constructor(root,{beforeCommit,beforeExecutable,beforeOptimize,beforeStateCommit,effectClock,receiptKey,receiptEpoch,executable=false}={}){
+  if(![false,true,'components','typed-components','typed-shared-components','typed-optimized-components','transactional-components','transactional-multi-components','transactional-outbox-components'].includes(executable))throw Error('invalid executable policy');this.#executable=executable===true;this.#outbox=executable==='transactional-outbox-components';this.#effectClock=effectClock;this.#multi=executable==='transactional-multi-components'||this.#outbox;this.#state=executable==='transactional-components'||this.#multi;this.#beforeStateCommit=beforeStateCommit;this.#optimized=executable==='typed-optimized-components'||this.#state;this.#shared=executable==='typed-shared-components'||this.#optimized;this.#beforeOptimize=beforeOptimize;this.#typed=executable==='typed-components'||this.#shared;this.#components=executable==='components'||this.#typed;this.#componentBackend=this.#shared?SHARED_BACKEND:this.#typed?TYPED_BACKEND:BACKEND;this.#policy=POLICY+(this.#components?'+'+this.#componentBackend:this.#executable?'+wasm-release-v1':'')+(this.#optimized?'+'+FUSED_BACKEND:'')+(this.#state?'+'+(this.#outbox?OUTBOX_POLICY:this.#multi?MULTI_POLICY:STATE_POLICY):'');this.#beforeExecutable=beforeExecutable;const schema=this.#outbox?12:this.#multi?11:this.#state?10:this.#optimized?9:this.#shared?8:this.#typed?7:this.#components?3:this.#executable?2:1;
   if(receiptKey!==undefined)this.#authority=new ReceiptAuthority(receiptKey,receiptEpoch);else if(receiptEpoch!==undefined)throw Error('receipt epoch requires key');
   const dir=fs.realpathSync(root);this.#db=new DatabaseSync(path.join(dir,'merkle.sqlite'));this.#beforeCommit=beforeCommit;
   try{
@@ -46,7 +47,7 @@ export class MerkleProject{
     if(v===0){
      if(this.#db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)throw Error('unknown existing database');
      this.#db.exec("CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL); CREATE TABLE objects (digest TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE revisions (generation INTEGER PRIMARY KEY CHECK(generation>0), root TEXT NOT NULL REFERENCES objects(digest), snapshot TEXT NOT NULL, previous_generation INTEGER REFERENCES revisions(generation), kind TEXT NOT NULL CHECK(kind IN ('bootstrap','publish','rollback')), source_generation INTEGER REFERENCES revisions(generation)); CREATE TABLE head (id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER REFERENCES revisions(generation)); INSERT INTO head VALUES(1,NULL); PRAGMA user_version=1;");
-     if(this.#state){if(this.#multi)createMultiSchema(this.#db);else createStateSchema(this.#db);}if(schema!==1)this.#db.exec('PRAGMA user_version='+schema+';');this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(this.#policy);
+     if(this.#state){if(this.#multi){createMultiSchema(this.#db);if(this.#outbox)createOutboxSchema(this.#db);}else createStateSchema(this.#db);}if(schema!==1)this.#db.exec('PRAGMA user_version='+schema+';');this.#db.prepare('INSERT INTO policy VALUES(1,?)').run(this.#policy);
     }else if(v!==schema||this.#db.prepare('SELECT value FROM policy WHERE id=1').get()?.value!==this.#policy)throw Error('unsupported merkle policy/version');
     this.#db.exec('CREATE TABLE IF NOT EXISTS evidence (scope TEXT NOT NULL,kind TEXT NOT NULL,artifact TEXT NOT NULL,witness TEXT NOT NULL,mac TEXT NOT NULL,PRIMARY KEY(scope,kind,artifact,witness));');
     this.#db.exec('COMMIT');syncDir(dir);
@@ -165,8 +166,8 @@ export class MerkleProject{
  }
  #readStatePolicy(ref,read,pending){
   const o=this.#read(ref,pending);shape(o,['kind','policy']);
-  if(o.kind!==(this.#multi?MULTI_POLICY:STATE_POLICY))throw Error('invalid state policy object');
-  const policy=(this.#multi?validateMultiPolicy:validateStatePolicy)(o.policy,read);
+  if(o.kind!==(this.#outbox?OUTBOX_POLICY:this.#multi?MULTI_POLICY:STATE_POLICY))throw Error('invalid state policy object');
+  const policy=this.#outbox?validateOutboxPolicy(o.policy,read,{restore:true}):(this.#multi?validateMultiPolicy:validateStatePolicy)(o.policy,read);
   if(canonical(policy)!==canonical(o.policy))throw Error('noncanonical state policy');
   return policy;
  }
@@ -202,7 +203,7 @@ export class MerkleProject{
   const record={kind:'manifest',policy:this.#policy,count:ids.length,topology,tree};
   if(this.#executable)record.executable=this.#prepareArtifact(checked.project.exportVerified(checked.revision),objects);
   if(this.#optimized){const o=this.#prepareOptimized(ids,id=>checked.project.inspectPublished(checked.revision,id).node,objects);record.optimized=o.ref;checked.optimized=o.runtime;}
-  if(this.#state){checked.statePolicy=(this.#multi?validateMultiPolicy:validateStatePolicy)(normalized(statePolicy),id=>checked.project.inspectPublished(checked.revision,id).node);record.statePolicy=this.#put({kind:this.#multi?MULTI_POLICY:STATE_POLICY,policy:checked.statePolicy},objects);}
+  if(this.#state){checked.statePolicy=(this.#outbox?validateOutboxPolicy:this.#multi?validateMultiPolicy:validateStatePolicy)(normalized(statePolicy),id=>checked.project.inspectPublished(checked.revision,id).node);record.statePolicy=this.#put({kind:this.#outbox?OUTBOX_POLICY:this.#multi?MULTI_POLICY:STATE_POLICY,policy:checked.statePolicy},objects);}
   const root=this.#put(record,objects);checked.info=this.#info(root,objects);
   return this.#seal(0,root,checked.revision.snapshot.id,'bootstrap',objects,{checked,receipts:checked.receipts});
  }
@@ -272,13 +273,14 @@ export class MerkleProject{
  runTyped(pin,id,input,param){const p=this.#pinned(pin);if(!this.#typed)throw Error('typed component policy required');return runTypedComponent(p.runtime,p.info.index,p.info.ids.length,id,input,param);}
  optimizedArtifact(pin,id){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);if(!e)return null;return {key:e.key,ref:e.ref,bytes:this.#optimizedObject(e.ref,e.key)};}
  runOptimized(pin,id,input,param){const p=this.#pinned(pin);if(!this.#optimized)throw Error('optimized policy required');const e=p.optimized.get(id);return e?e.run(input,param):this.runTyped(pin,id,input,param);}
- auditState(pin){if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin);return (this.#multi?auditMulti:auditStateLedger)(this.#db,p.statePolicy,id=>p.project.inspectPublished(p.revision,id).node);}
+ auditState(pin){if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin);const read=id=>p.project.inspectPublished(p.revision,id).node;return (this.#multi?auditMulti:auditStateLedger)(this.#db,p.statePolicy,read,this.#outbox?{auditEffects:()=>auditOutbox(this.#db,p.statePolicy,read)}:undefined);}
+ effectSession(pin,grants){if(!this.#outbox)throw Error('outbox policy required');const p=this.#pinned(pin);return new EffectSession(this.#db,p.statePolicy,grants,{clock:this.#effectClock});}
  stateSession(pin,grants){
   if(!this.#state)throw Error('transactional policy required');const p=this.#pinned(pin),policyRef=p.info.record.statePolicy;
   const Session=this.#multi?MultiSession:StateSession;return new Session(this.#db,p.statePolicy,grants,{head:()=>this.head(),checkPin:h=>{
    const q=this.#pinned(h);if(q.info.record.statePolicy!==policyRef)throw Error('state capability policy mismatch');
    return {generation:h.generation};
-  },execute:(h,id,args)=>this.run(h,id,args),beforeCommit:this.#beforeStateCommit});
+  },execute:(h,id,args)=>this.run(h,id,args),beforeCommit:this.#beforeStateCommit,afterWrite:this.#outbox?x=>enqueueEffects(this.#db,p.statePolicy,x):undefined});
  }
  runInterpreter(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  run(pin,id,args){const p=this.#pinned(pin);return this.#components?runComponent(p.runtime,p.info.index,p.info.ids.length,id,args):p.project.run(p.revision,id,args);}
