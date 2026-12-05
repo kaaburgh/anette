@@ -1,0 +1,3 @@
+# E002 progress (2026-12-05)
+
+E001 CI passed on run 47461020446; PR #1 remains unmerged and unreviewed. E002 is a separate experiment on main's initial documentation commit. See experiments/e002/README.md for methods, local measured results and gates. Node matrix and Go quick control executed; native Rust and Wasmtime Winch/Cranelift harness submitted for CI. Do not claim those measurements before inspecting results. No backend or language selected. Provisional insight: logical function identity and physical code grouping must be independent. Complete remaining E002 gates, then E003 (IR comparison). Check open PRs for the latest research status while main's initial roadmap is unchanged.

@@ -1,0 +1,67 @@
+name: E002
+on:
+  pull_request:
+    paths: ['experiments/e002/**', '.github/workflows/e002.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Record environment
+        run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v; go version; rustc -Vv; cargo -V; python3 --version) | tee results/environment.txt
+      - name: Measure V8 and conventional incremental native builds
+        run: |
+          node experiments/e002/bench.mjs > results/v8.jsonl
+          python3 experiments/e002/native.py go > results/go.jsonl
+          python3 experiments/e002/native.py rust > results/rust.jsonl
+          python3 experiments/e002/summarize.py results/*.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e002-native
+          path: results/
+  engines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Record environment
+        run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v; rustc -Vv; cargo -V) | tee results/environment.txt
+      - name: Build Wasmtime harness
+        working-directory: experiments/e002/wasmtime
+        run: cargo build --release --jobs 2
+      - name: Compare Wasm engines on identical fixtures
+        run: |
+          cp experiments/e002/wasmtime/Cargo.lock results/wasmtime-Cargo.lock
+          node experiments/e002/bench.mjs --emit fixtures
+          node experiments/e002/bench.mjs > results/v8.jsonl
+          for engine in winch cranelift; do
+            for pair in '10 1' '100 1' '100 10' '1000 1' '1000 10' '1000 100'; do
+              read -r n g <<< "$pair"
+              experiments/e002/wasmtime/target/release/e002-wasmtime "$engine" fixtures "$n" "$g" >> "results/$engine.jsonl"
+            done
+          done
+          python3 experiments/e002/summarize.py results/*.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e002-engines
+          path: results/
