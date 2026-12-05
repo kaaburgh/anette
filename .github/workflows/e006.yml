@@ -1,0 +1,29 @@
+name: E006
+on:
+  push:
+    branches: ['experiment/e006-durable']
+  pull_request:
+    paths: ['experiments/e006/**', '.github/workflows/e006.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  durability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e006/bench.mjs > results/e006-results.jsonl
+          python3 -c 'import json,sys; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for f in sys.argv[1:] for l in open(f) if l.strip()]' results/e006-results.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e006-evidence
+          path: results/
