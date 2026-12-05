@@ -122,3 +122,12 @@ export class VerifiedWasmRuntime{
   return pin.mode==='development'?p.compiled[r.index].fn(p.base,...xs):p.exports[id](...xs);
  }
 }
+
+// Per-component modules use statically typed Wasm function imports. No shared mutable table.
+export function emitComponent(node,read){
+ const imports=node.dependencies.map(d=>read(d.id)).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ const map=new Map(imports.map((n,index)=>[n.id,{node:n,index}]));
+ const types=typeTable([node.interface.params,...imports.map(n=>n.interface.params)]);
+ const imp=imports.map(n=>cat([str('deps'),str(n.id),bytes(0),uleb(types.index.get(n.interface.params))]));
+ return cat([HEADER,types.section,sec(2,vec(imp)),sec(3,vec([uleb(types.index.get(node.interface.params))])),sec(7,vec([cat([str('run'),bytes(0),uleb(imports.length)])])),sec(10,vec([functionBody(node,'release',{map},types)]))]);
+}

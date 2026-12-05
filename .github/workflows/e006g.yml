@@ -1,0 +1,28 @@
+name: E006g
+on:
+  push:
+    branches: ['experiment/e006g-component-gate']
+  pull_request:
+    paths: ['experiments/e006g/**', '.github/workflows/e006g.yml']
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: node --test experiments/e004/*.test.mjs experiments/e005/*.test.mjs experiments/e006/*.test.mjs experiments/e007/*.test.mjs experiments/e006d/*.test.mjs experiments/e004h4/*.test.mjs experiments/e006f/*.test.mjs experiments/e006g/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v) > results/environment.txt
+          node experiments/e006g/bench.mjs > results/components.jsonl
+          python3 -c 'import json; [print(json.dumps({k:v for k,v in json.loads(l).items() if k != "raw"})) for l in open("results/components.jsonl") if l.strip()]'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e006g-evidence
+          path: results/

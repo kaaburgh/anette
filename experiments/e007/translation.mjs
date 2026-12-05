@@ -68,3 +68,14 @@ export function checkRelease(bytes,orderedNodes){
  const exp=r.section(7);exp.expectU32(orderedNodes.length,'export count');orderedNodes.forEach((n,i)=>{equal(exp.name(),n.id,'export name');exp.expectByte(0,'export kind');exp.expectU32(i,'export index');});exp.end('export');
  const c=r.section(10);c.expectU32(orderedNodes.length,'code count');for(const n of orderedNodes)code(c,n,l,types,false);c.end('code');r.end('module');return true;
 }
+
+export function checkComponent(bytes,node,read){
+ const dependencies=node.dependencies.map(d=>read(d.id)).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),l={index:new Map(),types:new Map()};
+ dependencies.forEach((d,i)=>{if(l.index.has(d.id))bad('duplicate dependency');l.index.set(d.id,i);l.types.set(d.id,d.interface.params);});
+ const r=header(bytes),types=parseTypes(r,[node.interface.params,...dependencies.map(d=>d.interface.params)]),imp=r.section(2);
+ imp.expectU32(dependencies.length,'import count');
+ for(const d of dependencies){equal(imp.name(),'deps','import module');equal(imp.name(),d.id,'import name');imp.expectByte(0,'function import kind');sig(imp,types,d.interface.params);}
+ imp.end('imports');const fun=r.section(3);fun.expectU32(1,'function count');sig(fun,types,node.interface.params);fun.end('function');
+ const exp=r.section(7);exp.expectU32(1,'export count');equal(exp.name(),'run','export name');exp.expectByte(0,'export kind');exp.expectU32(dependencies.length,'export function');exp.end('export');
+ const c=r.section(10);c.expectU32(1,'code count');code(c,node,l,types,false);c.end('code');r.end('module');return true;
+}
