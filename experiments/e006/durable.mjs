@@ -112,6 +112,8 @@ export class DurableProject{
   if(!edits.length)throw Error('no effective edits to rebase');
   return this.stage(head,edits);
  }
+ // Trusted backend adapter: pin was replay-verified or derived from verified evidence.
+ exportVerified(pin){const p=this.#pinned(pin);return p.project.exportVerified(p.revision);}
  run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  #commit(base,manifest,snapshot,kind,source=null){
   generation(base,true);this.#cas.get(manifest);const next=generation(base+1);

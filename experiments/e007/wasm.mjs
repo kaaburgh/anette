@@ -1,6 +1,7 @@
 // Deterministic lowering of E005's restricted affine SSA IR. No arbitrary Wasm input.
 import {createHash} from 'node:crypto';
 import {ProofProject} from '../e005/project.mjs';
+import {DurableProject} from '../e006/durable.mjs';
 import {checkedInputs} from '../e005/proof.mjs';
 import {developmentChecker,checkRelease} from './translation.mjs';
 const HEADER=Buffer.from([0,97,115,109,1,0,0,0]),I32=0x7f;
@@ -70,9 +71,10 @@ export class VerifiedWasmRuntime{
  #project;#table;#layoutId=null;#cache=new Map();#pins=new WeakMap();#free=[];#maxCacheEntries;#stats={developmentCompiles:0,developmentHits:0,releaseCompiles:0,translationChecks:0,slots:0,liveSlots:0,reusedRanges:0,cacheEvictions:0};
  constructor(project,{maxSlots=1000000,maxCacheEntries=8192}={}){
   if(!Number.isSafeInteger(maxCacheEntries)||maxCacheEntries<1)throw Error('invalid cache capacity');this.#maxCacheEntries=maxCacheEntries;
-  if(!(project instanceof ProofProject))throw Error('trusted ProofProject required');this.#project=project;this.#table=new WebAssembly.Table({initial:0,maximum:maxSlots,element:'anyfunc'});
+  if(!(project instanceof ProofProject)&&!(project instanceof DurableProject))throw Error('trusted verified project required');this.#project=project;this.#table=new WebAssembly.Table({initial:0,maximum:maxSlots,element:'anyfunc'});
  }
  get stats(){return {...this.#stats,cacheEntries:this.#cache.size};}
+ #snapshotId(revision){return this.#project instanceof DurableProject?revision.snapshot:this.#snapshotId(revision);}
  #layout(revision){const l=layout(this.#project.exportVerified(revision));if(this.#layoutId!==null&&this.#layoutId!==l.identity)throw Error('executable topology changed');this.#layoutId=l.identity;return l;}
  development(revision){
   const l=this.#layout(revision),compiled=[],check=developmentChecker(l.entries.map(r=>r.node));
@@ -87,12 +89,12 @@ export class VerifiedWasmRuntime{
   const reused=this.#free.length>0,base=reused?this.#free.pop():this.#table.grow(compiled.length);
   try{for(let i=0;i<compiled.length;i++)this.#table.set(base+i,compiled[i].fn);}catch(e){for(let i=0;i<compiled.length;i++)this.#table.set(base+i,null);this.#free.push(base);throw e;}
   if(reused)this.#stats.reusedRanges++;this.#stats.slots=this.#table.length;this.#stats.liveSlots+=compiled.length;
-  const pin=Object.freeze({mode:'development',snapshot:revision.snapshot.id,base,components:compiled.length});
+  const pin=Object.freeze({mode:'development',snapshot:this.#snapshotId(revision),base,components:compiled.length});
   this.#pins.set(pin,{l,compiled,base});return pin;
  }
  release(revision){
   const l=this.#layout(revision),b=emitRelease(l);checkRelease(b,l.entries.map(r=>r.node));this.#stats.translationChecks++;const mod=compile(b),instance=new WebAssembly.Instance(mod);this.#stats.releaseCompiles++;
-  const pin=Object.freeze({mode:'release',snapshot:revision.snapshot.id,digest:sha(b),size:b.length,components:l.entries.length});
+  const pin=Object.freeze({mode:'release',snapshot:this.#snapshotId(revision),digest:sha(b),size:b.length,components:l.entries.length});
   this.#pins.set(pin,{l,exports:instance.exports,bytes:b});return pin;
  }
  // Single-owner, synchronous execution only: caller must release after its last use.
