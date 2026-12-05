@@ -1,0 +1,43 @@
+name: E007f
+on:
+  push:
+    branches: ['experiment/e007f-slices']
+  pull_request:
+    paths: ['experiments/e007f/**', '.github/workflows/e007f.yml']
+permissions:
+  contents: read
+jobs:
+  slices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - run: rustup target add wasm32-unknown-unknown
+      - run: node --test experiments/e007f/*.test.mjs
+      - run: |
+          mkdir -p results
+          (lscpu; uname -a; node -v; rustc -Vv) > results/environment.txt
+          node experiments/e007f/bench.mjs > results/wasm.jsonl
+          rustc -O experiments/e007f/native.rs -o /tmp/anette-native
+          /tmp/anette-native > results/rust.jsonl
+          rustc --edition=2021 -O -C target-cpu=native experiments/e007f/native.rs -o /tmp/anette-native-tuned
+          /tmp/anette-native-tuned | sed 's/"engine":"rust"/"engine":"rust-native-cpu"/' > results/rust-tuned.jsonl
+          rustc --edition=2021 -O --crate-type cdylib --target wasm32-unknown-unknown -C panic=abort -C target-feature=-simd128 experiments/e007f/rust-wasm.rs -o results/rust-scalar.wasm
+          rustc --edition=2021 -O --crate-type cdylib --target wasm32-unknown-unknown -C panic=abort -C target-feature=+simd128 experiments/e007f/rust-wasm.rs -o results/rust-simd.wasm
+          rustc --edition=2021 -O --emit=llvm-ir experiments/e007f/native.rs -o results/native.ll
+          rustc --edition=2021 -O --crate-type cdylib --target wasm32-unknown-unknown -C panic=abort -C target-feature=+simd128 --emit=llvm-ir experiments/e007f/rust-wasm.rs -o results/wasm-simd.ll
+          node experiments/e007f/rust-wasm-bench.mjs results/rust-scalar.wasm rust-wasm-scalar > results/rust-wasm-scalar.jsonl
+          node experiments/e007f/rust-wasm-bench.mjs results/rust-simd.wasm rust-wasm-simd > results/rust-wasm-simd.jsonl
+          echo "Native LLVM IR vector loop labels:"; grep -c 'vector.body' results/native.ll || true
+          echo "Wasm SIMD LLVM IR vector loop labels:"; grep -c 'vector.body' results/wasm-simd.ll || true
+          node experiments/e007f/simd-bench.mjs > results/direct-simd.jsonl
+          python3 -c 'import json,statistics; rows=list(map(json.loads,open("results/direct-simd.jsonl"))); [print("direct-SIMD",r["engine"],r["task"],r["n"],statistics.median(r["raw"]),"ns/element") for r in rows]'
+          python3 experiments/e007f/compare.py results/wasm.jsonl results/rust.jsonl results/rust-tuned.jsonl results/rust-wasm-scalar.jsonl results/rust-wasm-simd.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e007f-evidence
+          path: results/
