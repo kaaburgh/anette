@@ -1,0 +1,4 @@
+export const env={irSemantics:'ir-v1',compiler:'compiler-v1',target:'wasm32',flags:[],verifier:'verifier-v1',policy:'policy-v1',testEnvironment:'test-v1'};
+export const node=(id,dependencies=[])=>({id,interface:'(i32)->i32',contract:'result>=0',implementation:{body:id},tests:['test'],dependencies});
+export function grouped(n,g){return Array.from({length:n},(_,i)=>node('f'+String(i).padStart(6,'0'),i%g?[{id:'f'+String(i-i%g+Math.floor((i%g-1)/2)).padStart(6,'0'),assumption:i%3===0?'implementation':'contract'}]:[]));}
+export function randomGraph(n,seed){let x=seed>>>0||1;const next=()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return x>>>0;};return Array.from({length:n},(_,i)=>{const deps=new Map();for(let j=0;j<Math.min(i,next()%5);j++){const id='f'+(next()%i);deps.set(id,{id,assumption:next()%2?'contract':'implementation'});}return node('f'+i,[...deps.values()]);});}
