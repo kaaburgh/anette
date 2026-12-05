@@ -13,6 +13,7 @@ function shape(x,keys){if(!x||Object.getPrototypeOf(x)!==Object.prototype||Objec
 function syncDir(p){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
 function generation(n,zero=false){if(!Number.isSafeInteger(n)||n<(zero?0:1))throw Error('invalid generation');return n;}
 export class Conflict extends Error{constructor(expected,actual){super('stale base generation '+expected+'; head '+actual);this.code='conflict';this.expected=expected;this.actual=actual;}}
+export class RebaseConflict extends Error{constructor(ids){super('overlapping component edits: '+ids.join(','));this.code='merge_conflict';this.ids=Object.freeze([...ids]);}}
 export class DurableProject{
  #db;#cas;#candidates=new WeakMap();#pins=new WeakMap();#beforeCommit;
  constructor(root,{beforeCommit}={}){
@@ -68,6 +69,28 @@ export class DurableProject{
   const nodes=p.manifest.nodes.map(n=>replacements.has(n.id)?{...n,implementation:replacements.get(n.id).implementation}:n);
   const certs=p.manifest.certificates.map(c=>replacements.has(c.id)?{id:c.id,certificate:replacements.get(c.id).certificate}:c);
   return this.#prepare(nodes,certs,base.generation,'publish');
+ }
+ // Explicit conservative three-way rebase; does not publish or silently retry.
+ rebase(candidate,head=this.pin()){
+  const c=this.#candidates.get(candidate);if(!c||c.kind!=='publish'||c.base===0)throw Error('rebase requires known implementation candidate');
+  const current=this.#pinned(head),base=this.#pinned(this.pin(c.base)),staged=this.#replay(this.#cas.get(c.manifest));
+  if(staged.revision.snapshot.id!==c.snapshot)throw Error('snapshot identity mismatch');
+  const map=p=>new Map(p.manifest.nodes.map(n=>[n.id,n])),cert=p=>new Map(p.manifest.certificates.map(x=>[x.id,x.certificate]));
+  const bn=map(base),sn=map(staged),hn=map(current),bc=cert(base),sc=cert(staged),hc=cert(current);
+  const staticPart=n=>{const {implementation,...rest}=n;return rest;};
+  if(bn.size!==sn.size||bn.size!==hn.size)throw Error('topology changed; explicit migration required');
+  const edits=[],overlap=[];
+  for(const [id,b] of bn){
+   const s=sn.get(id),h=hn.get(id);
+   if(!s||!h||canonical(staticPart(b))!==canonical(staticPart(s))||canonical(staticPart(b))!==canonical(staticPart(h)))throw Error('requirements/topology changed; explicit migration required');
+   const original=canonical([b.implementation,bc.get(id)]),proposed=canonical([s.implementation,sc.get(id)]),latest=canonical([h.implementation,hc.get(id)]);
+   if(original===proposed)continue;
+   if(original!==latest)overlap.push(id);
+   else edits.push({id,implementation:s.implementation,certificate:sc.get(id)});
+  }
+  if(overlap.length)throw new RebaseConflict(overlap);
+  if(!edits.length)throw Error('no effective edits to rebase');
+  return this.stage(head,edits);
  }
  run(pin,id,args){const p=this.#pinned(pin);return p.project.run(p.revision,id,args);}
  #commit(base,manifest,snapshot,kind,source=null){
