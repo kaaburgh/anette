@@ -7,3 +7,5 @@ Run 47463996322: candidate-sandbox job succeeded (all four representations and n
 Final reference/sandbox CI 47464255724 succeeded; o200k reference totals Rust 432, AIR 434, JSON 596, flat WAT 1590, folded WAT 2425. No model efficiency claim.
 
 E003b trial driver implemented: explicit endpoint, balanced plan validation, bounded public repairs, isolated judge, one-shot holdout, usage accounting, resumable trial artifacts and summary/cost estimates. Mock HTTP unit tests and actual Docker judge smoke submitted to CI. No actual inference endpoint configured or real model trial run. Next real paired trials require accessible endpoint/disposable judge worker; do not select syntax from mock/handwritten fixtures.
+
+E003b CI [47504501620](https://github.com/kaaburgh/anette/actions/runs/47504501620): references job 11/11 tests; candidate sandbox job passed actual Docker judge smoke and end-to-end mock HTTP fixture API across all four formats, including resume. No actual model trial, simulated usage is not evidence. Driver ready for explicit endpoint and disposable judge worker. H2 remains unresolved.
