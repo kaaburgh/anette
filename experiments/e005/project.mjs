@@ -10,7 +10,7 @@ export class ProofProject{
   if(typeof typedMemory!=='boolean')throw Error('invalid typed memory policy');this.#typedMemory=typedMemory;
   if(typedMemory&&nodes.filter(n=>isSlice(n.interface)).length>MAX_MEMORY_COMPONENTS)throw Error('typed memory component budget');
   if(receiptAuthority!==undefined&&!(receiptAuthority instanceof ReceiptAuthority))throw Error('trusted receipt authority required');this.#authority=receiptAuthority;
-  this.#graph=new IncrementalGraph(nodes,typedMemory?{...ENV,irSemantics:'affine-and-bounded-slice-v1',compiler:'typed-interpreter-v1',verifier:'affine-and-slice-normal-form-v1',policy:'typed-proof-test-v1',testEnvironment:'typed-concrete-interpreter-v1'}:ENV);this.#ids=nodes.map(n=>n.id).sort();
+  this.#graph=new IncrementalGraph(nodes,typedMemory?{...ENV,irSemantics:'affine-bounded-slice-flow-v2',compiler:'typed-interpreter-v2',verifier:'affine-slice-flow-checker-v2',policy:'typed-proof-test-v2',testEnvironment:'typed-concrete-interpreter-v2'}:ENV);this.#ids=nodes.map(n=>n.id).sort();
   this.#deps=new Map(nodes.map(n=>[n.id,n.dependencies.map(d=>{if(d.assumption!=='contract')throw Error('E005 only supports contract assumptions');return d.id;})]));
   this.#bootstrap=this.#candidate(this.#graph.initial,0,{verify:this.#ids,test:this.#ids});
  }
@@ -59,7 +59,7 @@ export class ProofProject{
    const typed=this.#typedMemory&&isSlice(r.fields.interface);
    if(!t||Object.keys(t).sort().join(',')!=='args,expected'||(typed?!validSliceResult(r.fields.interface,t.expected):!Number.isInteger(t.expected)||t.expected< -2147483648||t.expected>2147483647))throw Error('invalid test case');
    if(!typed)checkedInputs(r.fields.interface,r.fields.contract,t.args);
-   const actual=typed?interpretSlice(r.fields,t.args):execute(k=>this.#read(s,k),id,t.args);
+   const actual=typed?interpretSlice(r.fields,t.args,k=>this.#read(s,k)):execute(k=>this.#read(s,k),id,t.args);
    if(typed?!sameSliceResult(r.fields.interface,actual,t.expected):actual!==t.expected)return {status:'failed',counterexample:{args:t.args,expected:t.expected,actual}};
   }
   this.#tests.add(r.keys.test);return {status:'passed',cases:tests.length,key:r.keys.test,...(this.#authority?{receipt:this.#authority.issue('test',r.keys.test)}:{})};
@@ -83,5 +83,5 @@ export class ProofProject{
  }
  // Trusted backend adapter: only genuinely published, immutable proof-checked revisions.
  exportVerified(revision){const r=this.#revision(revision);return this.#graph.export(r.snapshot).map(node=>({node,codegenKey:this.#graph.inspect(r.snapshot,node.id).keys.codegen}));}
- run(revision,id,args){const r=this.#revision(revision);const f=this.#read(r.snapshot,id);return this.#typedMemory&&isSlice(f.interface)?interpretSlice(f,args):execute(k=>this.#read(r.snapshot,k),id,args);}
+ run(revision,id,args){const r=this.#revision(revision);const f=this.#read(r.snapshot,id);return this.#typedMemory&&isSlice(f.interface)?interpretSlice(f,args,k=>this.#read(r.snapshot,k)):execute(k=>this.#read(r.snapshot,k),id,args);}
 }

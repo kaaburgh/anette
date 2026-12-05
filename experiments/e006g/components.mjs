@@ -2,7 +2,7 @@
 // Callers import actual Wasm functions from the same revision, never mutable dispatch.
 import {emitComponent} from '../e007/wasm.mjs';
 import {checkComponent} from '../e007/translation.mjs';
-import {isSlice,emitSlice,checkSlice,instantiateSlice,sameSliceResult} from '../e007j/semantics.mjs';
+import {isSlice,emitSlice,checkSlice,instantiateSlice,sameSliceResult,emitFlow,checkFlow,instantiateFlow} from '../e007j/semantics.mjs';
 import {checkedInputs} from '../e005/proof.mjs';
 import {createHash} from 'node:crypto';
 export const BACKEND='wasm-import-component-v1';
@@ -11,10 +11,10 @@ const MAX_COST=100000,MAX_DEPTH=128;
 function build(a,lo,hi){if(hi-lo===1)return a[lo];const m=(lo+hi)>>1;return Object.freeze([build(a,lo,m),build(a,m,hi)]);}
 function get(t,i,lo,hi){while(hi-lo>1){const m=(lo+hi)>>1;if(i<m){t=t[0];hi=m;}else{t=t[1];lo=m;}}return t;}
 function set(t,i,v,lo,hi){if(hi-lo===1)return v;const m=(lo+hi)>>1;return Object.freeze(i<m?[set(t[0],i,v,lo,m),t[1]]:[t[0],set(t[1],i,v,m,hi)]);}
-function checkedModule(bytes,node,read){if(isSlice(node.interface))checkSlice(bytes,node);else checkComponent(bytes,node,read);if(!WebAssembly.validate(bytes))throw Error('component engine validation failed');return new WebAssembly.Module(bytes);}
+function checkedModule(bytes,node,read){if(node.interface.kind==='slice-flow')return checkFlow(bytes,node,read);if(isSlice(node.interface))checkSlice(bytes,node);else checkComponent(bytes,node,read);if(!WebAssembly.validate(bytes))throw Error('component engine validation failed');return new WebAssembly.Module(bytes);}
 function instantiate(node,mod,children){
  if(isSlice(node.interface)){
-  if(children.size)throw Error('slice leaf cannot call');const fn=instantiateSlice(node,mod);
+  if(node.interface.kind!=='slice-flow'&&children.size)throw Error('slice leaf cannot call');const fn=node.interface.kind==='slice-flow'?instantiateFlow(node,mod,children):instantiateSlice(node,mod);
   for(const t of node.tests)if(!sameSliceResult(node.interface,fn(...t.args),t.expected))throw Error('slice executable test failed: '+node.id);
   return {fn,cost:0,depth:1};
  }
@@ -46,7 +46,7 @@ export function prepareComponents({ids,index,read,base=null,affected=ids,load,pu
   if(old&&old.codegenKey===rec.keys.codegen){mod=old.mod;ref=old.ref;}
   else {
    if(load){const loaded=load(id,rec.keys.codegen);bytes=loaded.bytes;ref=loaded.ref;}
-   else bytes=isSlice(node.interface)?emitSlice(node):emitComponent(node,readNode);
+   else bytes=node.interface.kind==='slice-flow'?emitFlow(node):isSlice(node.interface)?emitSlice(node):emitComponent(node,readNode);
    mod=checkedModule(bytes,node,readNode);compiled++;
    if(!load)ref=put(id,rec.keys.codegen,bytes);
    artifacts.set(id,ref);

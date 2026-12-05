@@ -4,15 +4,17 @@ import {checkTranslation} from '../e007f/translation.mjs';
 import {verifyPipeline,emitPipeline,checkPipeline} from '../e007f/pipeline.mjs';
 import {recognize,emitSimd,checkSimd} from '../e007f/simd.mjs';
 import {Rejected} from '../e005/proof.mjs';
-export const TYPED_BACKEND='wasm-typed-components-v1',MAX_MEMORY_COMPONENTS=64;
+export const TYPED_BACKEND='wasm-typed-components-v2',MAX_MEMORY_COMPONENTS=64;
 export const REDUCE=Object.freeze({kind:'slice-reduce',input:'readonly-i32-slice',parameter:'i32',result:'i32'});
 export const MAP=Object.freeze({kind:'slice-map',input:'readonly-i32-slice',parameter:'i32',result:'owned-i32-slice'});
 export const CERT=Object.freeze(['slice-normal-form-v1']);
+export const FLOW_CERT=Object.freeze(['slice-flow-v1']);
+export const FLOW_MAX=8;
 export const i32=x=>Number.isInteger(x)&&x>=-2147483648&&x<=2147483647;
 const fail=(code,msg)=>{throw new Rejected(code,msg);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function exact(x,y){return x&&Object.getPrototypeOf(x)===Object.prototype&&Object.keys(x).sort().join(',')===Object.keys(y).sort().join(',')&&Object.keys(y).every(k=>x[k]===y[k]);}
-export function isSlice(iface){return ['slice-reduce','slice-map'].includes(iface?.kind);}
+export function isSlice(iface){return ['slice-reduce','slice-map','slice-flow'].includes(iface?.kind);}
 const reductions=new Map([
  ['sum',{init:0,step:['add','acc','item']}],
  ['count-gt',{init:0,step:['if',['gt_s','item','param'],['add','acc',1],'acc']}],
@@ -27,7 +29,7 @@ const maps=new Map([
  ['filter-square-lt-u',{keep:['lt_u','item','param'],value:['mul','item','item']}]
 ]);
 function reference(iface,contract){
- if(!isSlice(iface)||!exact(iface,iface.kind==='slice-reduce'?REDUCE:MAP))fail('interface','invalid typed slice interface');
+ if(!['slice-reduce','slice-map'].includes(iface?.kind)||!exact(iface,iface.kind==='slice-reduce'?REDUCE:MAP))fail('interface','invalid typed slice interface');
  if(!contract||Object.getPrototypeOf(contract)!==Object.prototype||Object.keys(contract).sort().join(',')!=='maxLength,primitive'||contract.maxLength!==CAP)fail('contract','expected bounded primitive contract');
  const p=(iface.kind==='slice-reduce'?reductions:maps).get(contract.primitive);if(!p)fail('contract','unknown slice primitive');
  return p;
@@ -49,7 +51,25 @@ function normal(x){
  if(commutative.has(op)&&JSON.stringify(a)>JSON.stringify(b))[a,b]=[b,a];
  return [op,a,b];
 }
+export function verifyFlow(fields,deps,certificate){
+ const {interface:iface,contract,implementation:p}=fields;
+ if(!iface||!['i32','owned-i32-slice'].includes(iface.result)||!exact(iface,{kind:'slice-flow',input:'readonly-i32-slice',parameter:'i32',result:iface.result}))fail('interface','invalid slice flow interface');
+ if(!contract||Object.getPrototypeOf(contract)!==Object.prototype||Object.keys(contract).sort().join(',')!=='maxLength,primitives'||contract.maxLength!==CAP||!Array.isArray(contract.primitives)||contract.primitives.length<1||contract.primitives.length>FLOW_MAX)fail('contract','invalid bounded flow contract');
+ if(!p||Object.getPrototypeOf(p)!==Object.prototype||Object.keys(p).join(',')!=='stages'||!Array.isArray(p.stages)||p.stages.length!==contract.primitives.length)fail('format','expected ordered flow stages');
+ if(!same(certificate,FLOW_CERT))fail('certificate','expected slice-flow-v1 certificate');
+ const used=new Set();
+ for(let i=0;i<p.stages.length;i++){
+  const id=p.stages[i],dep=deps.get(id);if(typeof id!=='string'||!dep)fail('dependency','undeclared flow stage');
+  used.add(id);reference(dep.interface,dep.contract); // leaf contracts only, no recursive flows
+  if(dep.contract.primitive!==contract.primitives[i])fail('postcondition','flow primitive order mismatch');
+  const expected=i===p.stages.length-1?iface.result:'owned-i32-slice';
+  if(dep.interface.result!==expected)fail('type','flow stage result incompatible');
+ }
+ if(used.size!==deps.size)fail('dependency','unused flow dependency');
+ return true;
+}
 export function verifySlice(fields,deps,certificate){
+ if(fields.interface?.kind==='slice-flow')return verifyFlow(fields,deps,certificate);
  const {interface:iface,contract,implementation:p}=fields,ref=reference(iface,contract);
  if(deps.size)fail('dependency','slice leaf may not declare calls');
  if(!same(certificate,CERT))fail('certificate','expected slice-normal-form-v1 certificate');
@@ -58,18 +78,18 @@ export function verifySlice(fields,deps,certificate){
  if(!ok)fail('postcondition','implementation is not equivalent to the declared primitive under supported rewrite rules');
  return true;
 }
-export function deriveSlice(fields,deps){verifySlice(fields,deps,CERT);return [...CERT];}
+export function deriveSlice(fields,deps){const cert=fields.interface.kind==='slice-flow'?FLOW_CERT:CERT;verifySlice(fields,deps,cert);return [...cert];}
 export function sliceArgs(args){
  if(!Array.isArray(args)||args.length!==2||!Array.isArray(args[0])||args[0].length>CAP||!i32(args[1]))fail('precondition','expected bounded i32 array and i32 parameter');
  const input=args[0],a=new Int32Array(input.length);for(let i=0;i<input.length;i++){if(!Object.hasOwn(input,i)||!i32(input[i]))fail('precondition','invalid i32 slice element');a[i]=input[i];}
  return [a,args[1]];
 }
 export function validSliceResult(iface,value){
- if(iface.kind==='slice-reduce')return i32(value);
+ if(iface.result==='i32')return i32(value);
  if(!Array.isArray(value)||value.length>CAP)return false;
  for(let i=0;i<value.length;i++)if(!Object.hasOwn(value,i)||!i32(value[i]))return false;return true;
 }
-export function sameSliceResult(iface,a,b){return validSliceResult(iface,a)&&validSliceResult(iface,b)&&(iface.kind==='slice-reduce'?a===b:same(a,b));}
+export function sameSliceResult(iface,a,b){return validSliceResult(iface,a)&&validSliceResult(iface,b)&&(iface.result==='i32'?a===b:same(a,b));}
 // Independent concrete map interpreter. All arithmetic exactly modulo 2^32 via BigInt.
 function evaluate(x,env){
  if(typeof x==='number')return BigInt(x);
@@ -83,7 +103,10 @@ function evaluate(x,env){
  default:throw Error('unknown expression');
  }
 }
-export function interpretSlice(node,args){
+export function interpretSlice(node,args,read){
+ if(node.interface.kind==='slice-flow'){
+  const [a,p]=sliceArgs(args);let value=Array.from(a);for(const id of node.implementation.stages)value=interpretSlice(read(id),[value,p]);return value;
+ }
  const [a,p]=sliceArgs(args);
  if(node.interface.kind==='slice-reduce')return interpret(node.implementation,a,p);
  const out=[];for(let i=0;i<a.length;i++){const env={idx:BigInt(i),item:BigInt(a[i]),param:BigInt(p)};if(evaluate(node.implementation.keep,env))out.push(Number(evaluate(node.implementation.value,env)));}return out;
@@ -103,5 +126,34 @@ export function instantiateSlice(node,mod){
   if(!map)return out;
   if(out<0||out>a.length)fail('runtime','invalid output prefix length');
   return Array.from({length:out},(_,i)=>view.getInt32(CAP*4+4*i,true));
+ };
+}
+
+// Tiny executable orchestration plan, not native/Wasm code. Exact byte decoder checks
+// the declared ordered stages; linked functions are already verified leaf executables.
+export function emitFlow(node){
+ const stages=node.implementation.stages,parts=[Buffer.from([65,78,70,76,1,stages.length])];
+ for(const id of stages){const b=Buffer.from(id,'utf8');if(b.length<1||b.length>128)throw Error('flow symbol budget');parts.push(Buffer.from([b.length]),b);}
+ return Buffer.concat(parts);
+}
+export function checkFlow(bytes,node,read){
+ const b=Buffer.from(bytes),stages=node.implementation.stages;
+ if(b.length<6||!b.subarray(0,5).equals(Buffer.from([65,78,70,76,1]))||b[5]!==stages.length||stages.length>FLOW_MAX)throw Error('flow translation: header');
+ let offset=6;const decoded=[];
+ for(const id of stages){
+  if(offset>=b.length)throw Error('flow translation: truncated stage');const n=b[offset++];
+  if(n<1||n>128||offset+n>b.length)throw Error('flow translation: stage length');
+  const actual=new TextDecoder('utf-8',{fatal:true}).decode(b.subarray(offset,offset+n));offset+=n;
+  if(actual!==id)throw Error('flow translation: wrong stage');decoded.push(actual);
+ }
+ if(offset!==b.length)throw Error('flow translation: trailing bytes');
+ const deps=new Map(node.dependencies.map(d=>[d.id,read(d.id)]));verifyFlow(node,deps,FLOW_CERT);
+ return Object.freeze(decoded);
+}
+export function instantiateFlow(node,plan,children){
+ return (input,param)=>{
+  const [a,p]=sliceArgs([input,param]);let value=Array.from(a);
+  for(const id of plan){const child=children.get(id);if(!child)throw Error('missing flow link');value=child.fn(value,p);}
+  return value;
  };
 }

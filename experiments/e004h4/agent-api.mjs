@@ -18,8 +18,8 @@ export function contextPackage(project,pin,id){
  const ownNode=project.inspect(pin,id).node;
  const dependencies=ownNode.dependencies.map(d=>{const n=project.inspect(pin,d.id).node;return {id:n.id,interface:n.interface,contract:n.contract,assumption:d.assumption};});
  // Snapshot/generation is outside the payload, so unrelated edits do not invalidate its content identity.
- const typed=['slice-reduce','slice-map'].includes(ownNode.interface.kind);
- const payload={schema:typed?'anette-slice-context-v1':'anette-affine-context-v1',policy:typed?'implementation-only; bounded readonly i32 input; owned output prefix or i32 result; wrapping arithmetic; exact primitive contract; certificate ["slice-normal-form-v1"]; independent tests required':'implementation-only; exact affine i32 contract; declared pure calls; independent tests required',target:{id:ownNode.id,interface:ownNode.interface,contract:ownNode.contract,implementation:ownNode.implementation,tests:ownNode.tests},dependencies};
+ const typed=['slice-reduce','slice-map','slice-flow'].includes(ownNode.interface.kind);
+ const payload={schema:typed?'anette-slice-context-v1':'anette-affine-context-v1',policy:typed?'implementation-only; bounded readonly i32 input; owned output prefix or i32 result; wrapping arithmetic; exact primitive contract; certificate ["slice-normal-form-v1"] for leaves or ["slice-flow-v1"] for ordered composition; independent tests required':'implementation-only; exact affine i32 contract; declared pure calls; independent tests required',target:{id:ownNode.id,interface:ownNode.interface,contract:ownNode.contract,implementation:ownNode.implementation,tests:ownNode.tests},dependencies};
  const serialized=stable(payload),digest=createHash('sha256').update(serialized).digest('hex');
  return {generation:pin.generation,snapshot:pin.snapshot,digest,payload,bytes:Buffer.byteLength(serialized)};
 }
