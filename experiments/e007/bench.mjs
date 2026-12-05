@@ -7,7 +7,8 @@ for(const n of [100,1000]){
  const raw=[],warmup=3,samples=20;
  for(let i=0;i<warmup+samples;i++){
   const e=edit(100000+i),a=performance.now(),staged=p.stage(v,[{id:e.id,implementation:e.implementation}]);v=publish(p,staged.candidate);const b=performance.now(),prev=rt.stats;
-  const d0=performance.now();d=rt.development(v);const d1=performance.now();r=rt.release(v);const r1=performance.now();
+  const previousD=d,previousR=r,d0=performance.now();d=rt.development(v);const d1=performance.now();r=rt.release(v);const r1=performance.now();
+  rt.dispose(previousD);rt.dispose(previousR);
   if(rt.stats.developmentCompiles!==prev.developmentCompiles+1||rt.run(d,id(1),[5])!==6||rt.run(r,id(1),[5])!==6)throw Error('compile or execution mismatch');
   if(i>=warmup)raw.push({proofAndTestsMs:b-a,devPrepareMs:d1-d0,releasePrepareMs:r1-d1,releaseBytes:r.size});
  }

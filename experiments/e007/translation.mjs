@@ -52,14 +52,16 @@ function code(r,node,l,types,dev){
  reg(node.implementation.result);body.expectByte(0x0b,'function end');body.end('function body');
 }
 function header(bytes){if(bytes.length>64*1024*1024)bad('artifact size');const r=new Reader(bytes);if(!r.take(8).equals(Buffer.from([0,97,115,109,1,0,0,0])))bad('Wasm header');return r;}
-export function checkDevelopment(bytes,node,orderedNodes){
- const l=records(orderedNodes),r=header(bytes),expected=[node.interface.params+1];
+function checkDev(bytes,node,l){
+ const r=header(bytes),expected=[node.interface.params+1];
  for(const o of node.implementation.ops)if(o.op==='call'){const n=l.types.get(o.callee);if(n===undefined)bad('missing callee');expected.push(n+1);}
  const types=parseTypes(r,expected),imp=r.section(2);imp.expectU32(1,'import count');equal(imp.name(),'host','import module');equal(imp.name(),'table','import name');imp.expectByte(1,'import kind');imp.expectByte(0x70,'table element type');imp.expectByte(0,'table limits flags');imp.expectU32(0,'table minimum');imp.end('import');
  const fun=r.section(3);fun.expectU32(1,'function count');sig(fun,types,node.interface.params+1);fun.end('function');
  const exp=r.section(7);exp.expectU32(1,'export count');equal(exp.name(),'run','export name');exp.expectByte(0,'export kind');exp.expectU32(0,'export function');exp.end('export');
  const c=r.section(10);c.expectU32(1,'code count');code(c,node,l,types,true);c.end('code');r.end('module');return true;
 }
+export function developmentChecker(orderedNodes){const l=records(orderedNodes);return (bytes,node)=>checkDev(bytes,node,l);}
+export function checkDevelopment(bytes,node,orderedNodes){return developmentChecker(orderedNodes)(bytes,node);}
 export function checkRelease(bytes,orderedNodes){
  const l=records(orderedNodes),r=header(bytes),types=parseTypes(r,orderedNodes.map(n=>n.interface.params)),fun=r.section(3);
  fun.expectU32(orderedNodes.length,'function count');for(const n of orderedNodes)sig(fun,types,n.interface.params);fun.end('function');
