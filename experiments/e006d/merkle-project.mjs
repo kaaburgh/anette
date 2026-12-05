@@ -67,9 +67,9 @@ export class MerkleProject{
  discardCandidate(candidate){this.#ensureOpen();if(!this.#candidates.delete(candidate))throw Error('unknown candidate');return true;}
  close(){if(this.#closed)return;this.#closed=true;this.#warm=null;this.#pins=this.#maxPins===undefined?new WeakMap():new Map();this.#candidates=this.#maxCandidates===undefined?new WeakMap():new Map();this.#completed=new WeakMap();this.#db.close();}
  get stats(){return {...this.#stats};}
- storage(){const r=this.#db.prepare('SELECT count(*) AS objects,coalesce(sum(length(payload)),0) AS bytes FROM objects').get();return {...r};}
- head(){const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:gen(r.generation);}
- history(){return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
+ storage(){this.#ensureOpen();const r=this.#db.prepare('SELECT count(*) AS objects,coalesce(sum(length(payload)),0) AS bytes FROM objects').get();return {...r};}
+ head(){this.#ensureOpen();const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:gen(r.generation);}
+ history(){this.#ensureOpen();return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
  #row(g){gen(g);const r=this.#db.prepare('SELECT * FROM revisions WHERE generation=?').get(g);if(!r||!digest(r.root)||!digest(r.snapshot))throw Error('unknown or invalid revision');return r;}
  #put(value,pending){const bytes=Buffer.from(canonical(value));if(bytes.length>MAX_OBJECT)throw Error('object too large');const id=sha(bytes);pending.set(id,bytes);return id;}
  #read(id,pending){
@@ -278,7 +278,7 @@ export class MerkleProject{
   const values=[];for(let i=lo;i<ids.length&&values.length<limit+1&&ids[i].startsWith(prefix);i++)values.push(ids[i]);
   return {ids:values.slice(0,limit),next:values.length>limit?values[limit-1]:null};
  }
- proposalDetails(candidate){this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c){const done=this.#completed.get(candidate);if(done)return normalized(done);throw Error('unknown implementation candidate');}if(c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats,...(this.#components?{executable:c.cache.executableStats}:{})});}
+ proposalDetails(candidate){this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c){const done=this.#completed.get(candidate);if(done?.details)return normalized(done.details);throw Error('unknown implementation candidate');}if(c.kind!=='publish')throw Error('unknown implementation candidate');return normalized({impact:c.cache.impact,stats:c.cache.stats,...(this.#components?{executable:c.cache.executableStats}:{})});}
  executableArtifact(pin){const p=this.#pinned(pin);return this.#artifact(p.info.record);}
  componentArtifact(pin,id){const p=this.#pinned(pin);if(!this.#components)throw Error('component policy required');const i=p.info.index.get(id);if(i===undefined)throw Error('unknown component');const l=this.#lookup(p.info,i),key=p.project.inspectPublished(p.revision,id).keys.codegen;return {ref:l.artifact,bytes:this.#componentObject(l.artifact,key)};}
  runTyped(pin,id,input,param){const p=this.#pinned(pin);if(!this.#typed)throw Error('typed component policy required');return runTypedComponent(p.runtime,p.info.index,p.info.ids.length,id,input,param);}
@@ -317,7 +317,7 @@ export class MerkleProject{
   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
  publish(candidate){
-  this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
+  this.#ensureOpen();const c=this.#candidates.get(candidate);if(!c){const done=this.#completed.get(candidate);if(done)throw new Conflict(done.base,this.head());throw Error('unknown candidate');}
   const details=c.kind==='publish'?this.proposalDetails(candidate):null;
   const committed=this.#commit(c.base,c.root,c.snapshot,c.kind,c.objects,null,c.cache.receipts);
   try{
@@ -327,7 +327,7 @@ export class MerkleProject{
    this.#warm=checked;
   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
   // A published candidate no longer retains its heavy staged graph, code or CAS objects.
-  if(details)this.#completed.set(candidate,details);this.#candidates.delete(candidate);
+  this.#completed.set(candidate,{base:c.base,details});this.#candidates.delete(candidate);
   return committed;
  }
  rollback(target,expectedGeneration){

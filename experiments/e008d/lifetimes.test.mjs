@@ -6,7 +6,7 @@ test('bounded pins, explicit release, stale handles and independent candidate li
  assert.throws(()=>p.pin(),e=>e.code==='resource');const c=p.stage(old,[edit(1)]);p.releasePin(old);
  assert.throws(()=>p.run(old,'debit',[600,400,1]),/unknown pinned/);assert.throws(()=>p.releasePin(old),/unknown pinned/);
  const next=p.publish(c);assert.equal(next.generation,2);assert.equal(p.resourceUsage().candidates,0);assert.ok(p.proposalDetails(c).impact);
- assert.throws(()=>p.publish(c),/unknown candidate/);
+ assert.throws(()=>p.publish(c),e=>e.code==='conflict');
  const pin=p.pin();assert.equal(p.run(second,'debit',[600,400,1]),599);assert.equal(p.run(pin,'debit',[600,400,1]),599);p.releasePin(second);p.releasePin(pin);assert.equal(p.resourceUsage().pins,0);
 });
 test('candidate limits checked before heavy work; discard and failed proposal leave capacity available',t=>{
