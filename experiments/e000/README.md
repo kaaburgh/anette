@@ -26,3 +26,7 @@ Small projects deliberately understate preparation latency; medium Rust sensitiv
 ## Reproduce preflight
 
 The CI workflow checks out the two pinned upstream repositories in disposable runners, generates a Cargo.lock once for Rust, and installs the pinned TypeScript lock. It runs `node experiments/e000/preflight.mjs rust PATH OUTPUT.jsonl` or `typescript` after dependencies are installed. The actual dependency lock, environment, and preflight output are retained as artifacts; archive small raw evidence in the repo. No inference, API credentials, new language, backend, or infrastructure. 
+
+## Preflight result (2026-12-05)
+
+[CI 47534090571](https://github.com/kaaburgh/anette/actions/runs/47534090571) passed both jobs: 10 Rust and 10 TypeScript tasks. The first run exposed an insufficient negative control for r05 (the mutated comparator still rejected 0.8.0 for another reason); adding 0.8.13 distinguishes it. Raw JSONL, environment, dependency metadata and locks are preserved in `results/preflight-{rust,typescript}-47534090571.tar.gz`. They are setup/fixture evidence, not agent-loop observations. The existing harness and isolated acceptance procedure must be selected before real trials; these public fixtures cannot establish uncontaminated generalization.
