@@ -1,0 +1,11 @@
+# E003 progress (2026-12-05)
+
+E003a independent of PR #1/#2 merge. Two serializations of bounded typed IR, verifier and Wasm emitter, 15 tasks, 11,559 disjoint holdout vectors, local six tests and 23,118 checks passed. p95 parse/verify/lower ~0.051/0.038 ms. Reference CI first run 47463691540 passed IR, failed WABT pooled Buffer read; fixed with exact Uint8Array copy and rerun. Added isolated Docker candidate judge (all 4 formats), host-side oracle comparison, restrictions and smoke workflow. Local IR protocol passed; full container tests pending. No actual model trial, provider endpoint unavailable; no H2 conclusion. Next: verify CI, run independent paired model trials when endpoint available. E004 graph/cache can proceed without selecting IR format. Open PRs hold current research state; main initial roadmap unchanged.
+
+Run 47463996322: candidate-sandbox job succeeded (all four representations and negative cases); references job progressed past pooled-buffer issue but folded WAT whitespace normalization swallowed text after WABT line comments. Strip generated line comments before whitespace compression; rerun. No reference tokenizer results until that job succeeds.
+
+Final reference/sandbox CI 47464255724 succeeded; o200k reference totals Rust 432, AIR 434, JSON 596, flat WAT 1590, folded WAT 2425. No model efficiency claim.
+
+E003b trial driver implemented: explicit endpoint, balanced plan validation, bounded public repairs, isolated judge, one-shot holdout, usage accounting, resumable trial artifacts and summary/cost estimates. Mock HTTP unit tests and actual Docker judge smoke submitted to CI. No actual inference endpoint configured or real model trial run. Next real paired trials require accessible endpoint/disposable judge worker; do not select syntax from mock/handwritten fixtures.
+
+E003b CI [47504501620](https://github.com/kaaburgh/anette/actions/runs/47504501620): references job 11/11 tests; candidate sandbox job passed actual Docker judge smoke and end-to-end mock HTTP fixture API across all four formats, including resume. No actual model trial, simulated usage is not evidence. Driver ready for explicit endpoint and disposable judge worker. H2 remains unresolved.
