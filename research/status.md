@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-05 after a review of experiment PRs #1–#10 and a roadmap redirect (this PR). Main still contains no experiment code; all experiment PRs are open and unmerged.
+Updated 2026-12-05 after a review of experiment PRs #1–#10 and a roadmap redirect (this PR). PRs #11–#16 were opened during the review and have not been reviewed. Main still contains no experiment code; all experiment PRs are open and unmerged.
 
 - Accepted working name: Anette (Agent-Native Environment for Typed, Transactional Execution).
 - Proposed architecture: executable component graph, incremental verification and snapshot activation. Wasm-first; final backend and IR undecided.
@@ -23,6 +23,7 @@ Evidence below is as reported by each PR from GitHub Actions runs (Node 22.16, h
 | E007f–i bounded slice IR, SIMD, Rust comparison | #8 (#7) | CI 47503420212; 13 test groups | Branchy `if` lowering: a `select` lowering is ~3.9x faster for `count` locally, so SIMD and Rust ratios are inflated (High); `run(n)` reads stale elements after a shorter `load()` (Medium); code is independent of #7 |
 | E006d/e Merkle manifests, HMAC evidence receipts | #9 (#7) | CI 47504157811; 70 tests | Receipt version string maintained by hand (Medium); single-entry warm cache (Medium) |
 | H4a JSON-lines agent API, context packages | #10 (#9) | CI 47504812108; 74 tests; no model usage | Alternating generations force a full replay on every call (local: ~300–580 ms vs 0.2–0.6 ms warm, 2000 components) (High); certificate format absent from context (Medium) |
+| E006f, E006g, E007j, E007q, E008a, E008b (executable-gated Merkle publication, typed memory, persisted optimized artifacts, transactional state) | #11–#16, each stacked on the previous, #11 on #10 | Not reviewed | Continue the infrastructure line; the E008a/b names collide with plan item 8 (direct native synthesis) |
 
 ## Assessment
 
@@ -30,14 +31,14 @@ Evidence below is as reported by each PR from GitHub Actions runs (Node 22.16, h
 - H2 (compact IR reduces tokens/repairs): untested. The only signal is static reference token counts, where AIR (434) is not smaller than Rust (432). Model trials were blocked by the absence of a model endpoint.
 - H3 (local proof composition): E005 shows cached analysis results composing along the affected frontier; independent certificate checking has not been tested.
 - H4 (structured context): API exists; no agent cost/latency comparison.
-- Process: ten PRs, the longest chain six PRs deep, nine separate status files, raw data only in expiring CI artifacts, while the central hypothesis (H2) has no model evidence.
+- Process: sixteen PRs, the longest chain twelve PRs deep (#4–#7, #9–#16), at least nine separate status files, raw data only in expiring CI artifacts, while the central hypothesis (H2) has no model evidence.
 
 ## Decision (proposed in this PR; takes effect when the owner merges it)
 
 - Infrastructure freeze: no new subsystems (stores, IRs, APIs, protocols, backends) until the E000 and E003b gates in research/plan.md are decided.
 - #1, #3 and #4: fix the review items, then merge with owner authorization. #3 carries the E003b trial driver and judge.
 - #2: rerun with eager-compilation labeling, then merge with owner authorization.
-- #5–#10: park as reference spikes. Do not extend them; review findings stay recorded on the PRs. Revisit only if a gate result needs them.
+- #5–#16: park as reference spikes. Do not extend them; review findings, where posted, stay recorded on the PRs. Revisit only if a gate result needs them.
 - Model access is the blocking dependency for E000 and E003b and is an owner decision (see research/plan.md).
 
 ## Next

@@ -23,7 +23,7 @@ Hypothesis-driven vertical slices, not a long speculative language implementatio
 7. E007 production backend: optimized artifacts, grouping/inlining, compatibility, perf/size and evidence provenance; evaluate release slowdown and operational cost.
 8. E008 optional direct native synthesis: compare with deterministic cheap lowering on equal tasks and safety; require independent machine-code validation/proofs. Do not pursue unless evidence supports it.
 
-Progress (2026-12-05): E001–E004 have prototypes in open PRs #1–#4. E005–E007 and an H4 API were prototyped in stacked PRs #5–#10 before the E003 gate was decided; they are parked as reference spikes. The E003 gate is undecided because no model trial has run. See status.md.
+Progress (2026-12-05): E001–E004 have prototypes in open PRs #1–#4. E005–E007, an H4 API and transactional state work (labeled E008a/b there, unrelated to item 8 above) were prototyped in stacked PRs #5–#16 before the E003 gate was decided; they are parked as reference spikes. The E003 gate is undecided because no model trial has run. See status.md.
 
 ## E000 — baseline agent edit loop
 
@@ -68,4 +68,4 @@ Updated 2026-12-05; replaces "E001".
 2. Owner decisions: model access, and confirmation of the E000 and E003b thresholds above.
 3. E000 and E003b. They share the model setup and may run in either order; record each decision in status.md separately.
 
-Infrastructure freeze: until both decisions are recorded, add no new stores, IRs, APIs, protocols or backends. Parked PRs #5–#10 are not extended. E005–E008 and H4 work resume only when a recorded decision calls for them.
+Infrastructure freeze: until both decisions are recorded, add no new stores, IRs, APIs, protocols or backends. Parked PRs #5–#16 are not extended. E005–E008 and H4 work resume only when a recorded decision calls for them.
