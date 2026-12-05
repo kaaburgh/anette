@@ -1,4 +1,4 @@
-// E006a: trusted local publication service. Full evidence replay, not optimized persistence.
+// E006c: trusted local publication; cold replay reference and warm incremental path.
 import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -15,8 +15,9 @@ function generation(n,zero=false){if(!Number.isSafeInteger(n)||n<(zero?0:1))thro
 export class Conflict extends Error{constructor(expected,actual){super('stale base generation '+expected+'; head '+actual);this.code='conflict';this.expected=expected;this.actual=actual;}}
 export class RebaseConflict extends Error{constructor(ids){super('overlapping component edits: '+ids.join(','));this.code='merge_conflict';this.ids=Object.freeze([...ids]);}}
 export class DurableProject{
- #db;#cas;#candidates=new WeakMap();#pins=new WeakMap();#beforeCommit;
- constructor(root,{beforeCommit}={}){
+ #db;#cas;#candidates=new WeakMap();#pins=new WeakMap();#beforeCommit;#mode;#warm=null;#stats={replays:0,warmPins:0,incrementalStages:0,cacheFallbacks:0};
+ constructor(root,{beforeCommit,mode='incremental'}={}){
+  if(!['full','incremental'].includes(mode))throw Error('unknown replay mode');this.#mode=mode;
   const dir=fs.realpathSync(root),blobs=path.join(dir,'blobs');fs.mkdirSync(blobs,{recursive:true,mode:0o700});syncDir(dir);this.#cas=new DiskCAS(blobs);
   this.#beforeCommit=beforeCommit;this.#db=new DatabaseSync(path.join(dir,'publication.sqlite'));
   try{
@@ -33,7 +34,8 @@ export class DurableProject{
    }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
   }catch(e){this.#db.close();throw e;}
  }
- close(){this.#db.close();}
+ close(){this.#warm=null;this.#db.close();}
+ get stats(){return {...this.#stats};}
  head(){const r=this.#db.prepare('SELECT generation FROM head WHERE id=1').get();if(!r)throw Error('missing head');return r.generation===null?0:generation(r.generation);}
  history(){return this.#db.prepare('SELECT * FROM revisions ORDER BY generation').all().map(r=>({...r}));}
  #row(g){generation(g);const r=this.#db.prepare('SELECT * FROM revisions WHERE generation=?').get(g);if(!r||!digest(r.manifest)||!digest(r.snapshot))throw Error('unknown or invalid revision '+g);return r;}
@@ -44,6 +46,7 @@ export class DurableProject{
   const bytes=Buffer.from(canonical({policy:POLICY,nodes:sorted,certificates:c}));if(bytes.length>MAX_BYTES)throw Error('manifest too large');return bytes;
  }
  #replay(bytes){
+  this.#stats.replays++;
   if(bytes.length>MAX_BYTES)throw Error('manifest too large');const m=JSON.parse(bytes.toString('utf8'));shape(m,['policy','nodes','certificates']);if(m.policy!==POLICY)throw Error('unsupported manifest policy');
   if(!this.#normalize(m.nodes,m.certificates).equals(bytes))throw Error('noncanonical manifest');
   const p=new ProofProject(m.nodes),b=p.bootstrap;
@@ -53,12 +56,19 @@ export class DurableProject{
   return {manifest:m,project:p,revision};
  }
  #prepare(nodes,certificates,base,kind){
-  const bytes=this.#normalize(nodes,certificates),checked=this.#replay(bytes),manifest=this.#cas.put(bytes),snapshot=checked.revision.snapshot.id;
-  const handle=Object.freeze({baseGeneration:base,manifest,snapshot});this.#candidates.set(handle,{base,manifest,snapshot,kind});return handle;
+  const bytes=this.#normalize(nodes,certificates),checked=this.#replay(bytes);
+  return this.#seal(bytes,checked.revision.snapshot.id,base,kind,{checked});
+ }
+ #seal(bytes,snapshot,base,kind,cache){
+  const manifest=this.#cas.put(bytes),handle=Object.freeze({baseGeneration:base,manifest,snapshot});this.#candidates.set(handle,{base,manifest,snapshot,kind,cache});return handle;
  }
  bootstrap(nodes,certificates){if(this.head()!==0)throw new Conflict(0,this.head());return this.#prepare(nodes,certificates,0,'bootstrap');}
  pin(g=this.head()){
-  const row=this.#row(g),checked=this.#replay(this.#cas.get(row.manifest));if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
+  const row=this.#row(g),bytes=this.#cas.get(row.manifest);let checked;
+  if(this.#mode==='incremental'&&this.#warm?.manifest===row.manifest){checked=this.#warm.checked;this.#stats.warmPins++;}
+  else checked=this.#replay(bytes);
+  if(checked.revision.snapshot.id!==row.snapshot)throw Error('snapshot identity mismatch');
+  if(this.#mode==='incremental')this.#warm={manifest:row.manifest,checked};
   const handle=Object.freeze({generation:g,manifest:row.manifest,snapshot:row.snapshot});this.#pins.set(handle,checked);return handle;
  }
  #pinned(h){const p=this.#pins.get(h);if(!p)throw Error('unknown pinned revision');return p;}
@@ -68,7 +78,17 @@ export class DurableProject{
   for(const e of edits){shape(e,['id','implementation','certificate']);if(!ids.has(e.id)||replacements.has(e.id))throw Error('unknown or duplicate edit');replacements.set(e.id,e);}
   const nodes=p.manifest.nodes.map(n=>replacements.has(n.id)?{...n,implementation:replacements.get(n.id).implementation}:n);
   const certs=p.manifest.certificates.map(c=>replacements.has(c.id)?{id:c.id,certificate:replacements.get(c.id).certificate}:c);
-  return this.#prepare(nodes,certs,base.generation,'publish');
+  if(this.#mode==='full')return this.#prepare(nodes,certs,base.generation,'publish');
+  // Normalize first; verify the exact bytes that will be persisted, not mutable caller objects.
+  const bytes=this.#normalize(nodes,certs),manifest=JSON.parse(bytes.toString('utf8')),normalized=new Map(manifest.nodes.map(n=>[n.id,n])),certMap=new Map(manifest.certificates.map(c=>[c.id,c.certificate]));
+  const {candidate}=p.project.stage(p.revision,[...replacements.keys()].map(id=>({id,implementation:normalized.get(id).implementation})));
+  // Always validate edited witnesses, even if an equivalent program's proof key is cached.
+  const required=new Set([...replacements.keys(),...p.project.pending(candidate).verify]);
+  for(const id of required)p.project.verify(candidate,id,certMap.get(id));
+  for(const id of p.project.pending(candidate).test){if(p.project.test(candidate,id).status!=='passed')throw Error('independent test failed: '+id);}
+  const pending=p.project.pending(candidate);if(pending.verify.length||pending.test.length)throw Error('publication evidence missing');
+  this.#stats.incrementalStages++;
+  return this.#seal(bytes,candidate.snapshot.id,base.generation,'publish',{manifest,project:p.project,candidate});
  }
  // Explicit conservative three-way rebase; does not publish or silently retry.
  rebase(candidate,head=this.pin()){
@@ -106,6 +126,19 @@ export class DurableProject{
    return Object.freeze({generation:next,manifest,snapshot});
   }catch(e){try{this.#db.exec('ROLLBACK');}catch{}throw e;}
  }
- publish(candidate){const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');return this.#commit(c.base,c.manifest,c.snapshot,c.kind);}
+ publish(candidate){
+  const c=this.#candidates.get(candidate);if(!c)throw Error('unknown candidate');
+  const committed=this.#commit(c.base,c.manifest,c.snapshot,c.kind);
+  // Durable commit is the authority. Local cache activation failure cannot undo it.
+  if(this.#mode==='incremental'){
+   try{
+    let checked=c.cache.checked;
+    if(!checked){const revision=c.cache.project.publish(c.cache.candidate);checked={manifest:c.cache.manifest,project:c.cache.project,revision};}
+    if(checked.revision.snapshot.id!==c.snapshot)throw Error('local snapshot mismatch');
+    this.#warm={manifest:c.manifest,checked};
+   }catch{this.#warm=null;this.#stats.cacheFallbacks++;}
+  }
+  return committed;
+ }
  rollback(target,expectedGeneration){generation(expectedGeneration);const p=this.pin(target);return this.#commit(expectedGeneration,p.manifest,p.snapshot,'rollback',target);}
 }
