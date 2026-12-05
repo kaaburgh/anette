@@ -21,7 +21,8 @@ jobs:
           mkdir -p results
           (lscpu; uname -a; node -v) > results/environment.txt
           node experiments/e007/bench.mjs > results/e007-results.jsonl
-          python3 -c 'import json,sys; [print(json.dumps({k:v for k,v in json.loads(l).items() if k not in ("raw","callRaw")})) for f in sys.argv[1:] for l in open(f) if l.strip()]' results/e007-results.jsonl
+          node experiments/e007/gate-bench.mjs > results/e007-gate.jsonl
+          python3 -c 'import json,sys; [print(json.dumps({k:v for k,v in json.loads(l).items() if k not in ("raw","callRaw")})) for f in sys.argv[1:] for l in open(f) if l.strip()]' results/e007-results.jsonl results/e007-gate.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

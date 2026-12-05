@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {DurableProject,Conflict} from '../e006/durable.mjs';import {fixture,edit,id} from '../e006/fixtures.mjs';import {prepareExecutable} from './wasm.mjs';import {ProofProject} from '../e005/project.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {DurableProject,Conflict} from '../e006/durable.mjs';import {fixture,edit,id} from '../e006/fixtures.mjs';import {prepareExecutable} from './wasm.mjs';import {ProofProject} from '../e005/project.mjs';import {DatabaseSync} from 'node:sqlite';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
 function root(t){const r=fs.mkdtempSync(path.join(os.tmpdir(),'anette-gate-'));t.after(()=>fs.rmSync(r,{recursive:true,force:true}));return r;}
 function run(p,pin,x=5){const b=p.executableArtifact(pin),instance=new WebAssembly.Instance(new WebAssembly.Module(b));return instance.exports[id(1)](x);}
 test('verified candidate export requires all evidence and authentic handle',()=>{
@@ -42,4 +42,22 @@ test('failed SQL transaction does not expose a successfully prepared executable'
 });
 test('gated store cannot reinterpret existing ungated database',t=>{
  const r=root(t),p=new DurableProject(r);p.close();assert.throws(()=>new DurableProject(r,{executableGate:prepareExecutable}),/policy\/version/);
+});
+
+test('valid but wrong executable digest cannot be substituted on recovery',t=>{
+ const r=root(t),f=fixture(2),p=new DurableProject(r,{executableGate:prepareExecutable});
+ const v1=p.publish(p.bootstrap(f.nodes,f.certificates)),v2=p.publish(p.stage(p.pin(),[edit(100)]));
+ assert.notEqual(v1.executable,v2.executable);p.close();
+ // Fault injection into trusted DB: both objects have valid hashes and valid Wasm.
+ // Exact translation validation must still reject the wrong version.
+ const db=new DatabaseSync(path.join(r,'publication.sqlite'));db.prepare('UPDATE revisions SET executable=? WHERE generation=2').run(v1.executable);db.close();
+ const q=new DurableProject(r,{executableGate:prepareExecutable});t.after(()=>q.close());assert.throws(()=>q.pin(2));assert.equal(run(q,q.pin(1)),6);
+});
+for(const phase of ['inside','after'])test('gated publication survives SIGKILL '+phase+' transaction',t=>{
+ const r=root(t),f=fixture(2),p=new DurableProject(r,{executableGate:prepareExecutable});const v1=p.publish(p.bootstrap(f.nodes,f.certificates));p.close();
+ const w=spawnSync(process.execPath,[fileURLToPath(new URL('./gate-crash-worker.mjs',import.meta.url)),r,phase],{timeout:30000,encoding:'utf8'});
+ assert.equal(w.signal,'SIGKILL',w.stderr);assert.equal(w.error,undefined);
+ const q=new DurableProject(r,{executableGate:prepareExecutable});t.after(()=>q.close());const g=phase==='inside'?1:2;assert.equal(q.head(),g);assert.equal(q.history().length,g);
+ const pin=q.pin();assert.equal(run(q,pin),6);assert.equal(pin.executable===v1.executable,phase==='inside');
+ assert.equal(run(q,q.pin(1)),6);
 });
