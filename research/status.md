@@ -44,3 +44,14 @@ Evidence below is as reported by each PR from GitHub Actions runs (Node 22.16, h
 ## Next
 
 E000 baseline agent-loop breakdown, then E003b model trials, per research/plan.md "Current priority".
+
+## Continuation after PR #17 (owner-directed research session)
+
+The infrastructure freeze is being followed as the working direction; PR #17 is still unmerged and the proposed thresholds are not separately confirmed. Later infrastructure PRs #18/#20 are also parked; #19 is a CPU pipeline smoke only (12/12 trials completed, 0/12 strict public acceptance, envelope/truncation confounds), not H2 evidence. No new runtime or IR features.
+
+Review prerequisite fixes:
+- #1: published-only rollback regression test; CI 47532245857 (5/5).
+- #2: explicit eager/lazy V8, exact original Cargo.lock committed, full CI 47532728701 succeeded; at 1000/100 same-run engine ready p50 eager .434 ms, lazy .209, Winch 4.834, Cranelift 6.023. Raw corrected data committed in #2. The native job has different runner; preparation-only, not an agent speedup.
+- #3: bounded Wasm/Rust execution, timeout classified for repair, separated usage and extra seeded holdout probes, optional single-fence adapter retaining raw output. CI 47532713850 (14/14 reference tests and actual Docker timeout/repair/mock smoke). CPU #19 is not accepted as gate evidence.
+- #4: batch Merkle path hashing, retained differential oracle, CI 47532256851 (16/16); 3k-chain update 107.766 vs full rebuild 121.941 ms on same runner; no further graph work.
+- E000 corpus preparation: pinned existing semver/ufo, 20 tasks with independent controls. CI preflight pending. No E000 model data collected. E003b also awaits owner decisions and representative model access. No merge authorization assumed.
